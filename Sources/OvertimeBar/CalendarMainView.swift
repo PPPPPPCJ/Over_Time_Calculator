@@ -1,0 +1,751 @@
+import AppKit
+import OvertimeCore
+import SwiftUI
+
+struct RootPopoverView: View {
+    @Bindable var vm: AppViewModel
+    let isStandaloneWindow: Bool
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
+                headerBar
+                Divider()
+
+                Group {
+                    switch vm.activeTab {
+                    case .calendar:
+                        CalendarDashboardView(vm: vm)
+                    case .batch:
+                        BatchEntryView(vm: vm)
+                    case .settings:
+                        SettingsPanelView(vm: vm)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            if let toast = vm.toastMessage {
+                Text(toast)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(
+                        Capsule()
+                            .fill(vm.toastIsError ? Color.red.opacity(0.92) : Color.primary.opacity(0.86))
+                    )
+                    .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                    .padding(.bottom, 12)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.18), value: vm.toastMessage)
+        .frame(
+            minWidth: 420,
+            idealWidth: 432,
+            maxWidth: isStandaloneWindow ? 560 : 440,
+            minHeight: 620,
+            idealHeight: 676,
+            maxHeight: isStandaloneWindow ? 860 : 720
+        )
+        .background(Color(nsColor: .windowBackgroundColor))
+        .onAppear {
+            NSApplication.shared.activate()
+        }
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 8) {
+            // 周期切换
+            HStack(spacing: 4) {
+                Button {
+                    vm.shiftCycle(by: -1)
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.borderless)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(vm.currentCycle.title)
+                        .font(.system(size: 14, weight: .bold))
+                    Text(vm.currentCycle.subtitle)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(minWidth: 88, alignment: .leading)
+
+                Button {
+                    vm.shiftCycle(by: 1)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.borderless)
+
+                Button("今") {
+                    vm.jumpToToday()
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help("回到今天")
+            }
+
+            Spacer()
+
+            // 顶部功能切换
+            Picker("", selection: $vm.activeTab) {
+                ForEach(PopoverTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 146)
+
+            if !isStandaloneWindow {
+                Button {
+                    NSApplication.shared.activate()
+                    openWindow(id: "standalone")
+                } label: {
+                    Image(systemName: "macwindow.badge.plus")
+                        .font(.system(size: 13))
+                }
+                .buttonStyle(.borderless)
+                .help("在桌面独立窗口中打开")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+    }
+}
+
+struct CalendarDashboardView: View {
+    @Bindable var vm: AppViewModel
+
+    private let weekdayTitles = ["一", "二", "三", "四", "五", "六", "日"]
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 10) {
+                summaryBanner
+                liveTimerStrip
+                calendarCard
+                QuickDayEditorView(vm: vm)
+            }
+            .padding(12)
+        }
+    }
+
+    // MARK: - Summary Card (Adapts to Mode)
+
+    private var summaryBanner: some View {
+        let s = vm.cycleSummary
+        let cfg = vm.settings
+
+        return VStack(spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                switch cfg.mode {
+                case .standard:
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("本周期预计到手（\(cfg.mode.shortTitle)）")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text("¥\(OvertimeCalculator.formatMoney(s.estimatedTotalPay))")
+                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                    }
+                    Spacer()
+                    HStack(spacing: 14) {
+                        metricItem(
+                            title: "加班工时",
+                            value: "\(OvertimeCalculator.formatHours(s.totalOvertimeMinutes))h",
+                            tint: .blue
+                        )
+                        metricItem(
+                            title: "加班费",
+                            value: "¥\(OvertimeCalculator.formatMoney(s.overtimePay))",
+                            tint: .orange
+                        )
+                    }
+
+                case .hourly:
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("本周期预估总收入（\(cfg.mode.shortTitle)）")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text("¥\(OvertimeCalculator.formatMoney(s.estimatedTotalPay))")
+                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                    }
+                    Spacer()
+                    HStack(spacing: 14) {
+                        metricItem(
+                            title: "总工时",
+                            value: "\(OvertimeCalculator.formatHours(s.totalOvertimeMinutes))h",
+                            tint: .blue
+                        )
+                        metricItem(
+                            title: "时薪",
+                            value: "¥\(OvertimeCalculator.formatMoney(cfg.effectiveHourlyRate))",
+                            tint: .green
+                        )
+                    }
+
+                case .compOff:
+                    let remainDays = Double(s.allTimeRemainingCompOffMinutes) / (cfg.hoursPerWorkday * 60.0)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("累计剩余可调休（\(String(format: "%.1f", cfg.hoursPerWorkday))h/天）")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text(String(format: "%.2f 天", remainDays))
+                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(remainDays >= 0 ? Color.green : Color.red)
+                    }
+                    Spacer()
+                    HStack(spacing: 14) {
+                        metricItem(
+                            title: "本周期加班",
+                            value: "\(OvertimeCalculator.formatHours(s.totalOvertimeMinutes))h",
+                            tint: .blue
+                        )
+                        metricItem(
+                            title: "本周期已休",
+                            value: "\(OvertimeCalculator.formatHours(s.cycleCompOffUsedMinutes))h",
+                            tint: .purple
+                        )
+                    }
+                }
+            }
+
+            // 健康参考进度条 + 分类统计
+            VStack(spacing: 4) {
+                HStack {
+                    Text("平时 \(OvertimeCalculator.formatHours(s.weekdayMinutes))h · 周末 \(OvertimeCalculator.formatHours(s.weekendMinutes))h · 节日 \(OvertimeCalculator.formatHours(s.holidayMinutes))h")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    let pct = Int((s.healthUsageRatio * 100).rounded())
+                    Text("\(pct)% / \(Int(cfg.monthlyHealthLimitHours))h")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(healthColor(s.healthLevel))
+                }
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.secondary.opacity(0.16))
+                        Capsule()
+                            .fill(healthColor(s.healthLevel))
+                            .frame(width: geo.size.width * min(1.0, max(0.0, s.healthUsageRatio)))
+                    }
+                }
+                .frame(height: 5)
+            }
+        }
+        .padding(11)
+        .background(
+            RoundedRectangle(cornerRadius: 11)
+                .fill(Color(nsColor: .controlBackgroundColor))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11)
+                        .stroke(Color.primary.opacity(0.07), lineWidth: 1)
+                )
+        )
+    }
+
+    private func metricItem(title: String, value: String, tint: Color) -> some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            Text(title)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 14, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+        }
+    }
+
+    private func healthColor(_ level: HealthLevel) -> Color {
+        switch level {
+        case .normal: return .blue
+        case .warning: return .orange
+        case .exceeded: return .red
+        }
+    }
+
+    // MARK: - Live Timer Strip
+
+    private var liveTimerStrip: some View {
+        HStack(spacing: 8) {
+            if let timer = vm.activeTimer {
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: 8, height: 8)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("加班计时中 · 始于 \(OvertimeCalculator.formatClockTime(from: timer.startedAt))")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.green)
+                    Text(vm.elapsedTimerString)
+                        .font(.system(size: 15, weight: .bold, design: .monospaced))
+                }
+                Spacer()
+                Button("结束保存") {
+                    vm.stopAndSaveLiveTimer()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+                .controlSize(.small)
+
+                Button("放弃") {
+                    vm.cancelLiveTimer()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            } else {
+                Image(systemName: "timer")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.blue)
+                Text("实时加班打卡（自动同步到顶部菜单栏）")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("开始计时") {
+                    vm.startLiveTimer()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 9)
+                .fill(vm.activeTimer != nil ? Color.green.opacity(0.1) : Color(nsColor: .controlBackgroundColor))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9)
+                        .stroke(vm.activeTimer != nil ? Color.green.opacity(0.35) : Color.primary.opacity(0.06), lineWidth: 1)
+                )
+        )
+    }
+
+    // MARK: - Month Calendar Grid
+
+    private var calendarCard: some View {
+        VStack(spacing: 6) {
+            LazyVGrid(columns: columns, spacing: 4) {
+                ForEach(Array(weekdayTitles.enumerated()), id: \.offset) { idx, label in
+                    Text(label)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(idx >= 5 ? Color.orange : Color.secondary)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+
+            LazyVGrid(columns: columns, spacing: 4) {
+                ForEach(Array(vm.gridDays.enumerated()), id: \.offset) { _, dateOpt in
+                    if let date = dateOpt {
+                        let key = DateKeyHelper.dateKey(from: date)
+                        let entry = vm.entries[key]
+                        CalendarDayCell(
+                            date: date,
+                            dateKey: key,
+                            entry: entry,
+                            settings: vm.settings,
+                            isToday: key == vm.todayKey,
+                            isSelected: key == vm.selectedDateKey,
+                            showMonthPrefix: !vm.currentCycle.isNaturalMonth && DateKeyHelper.gregorian.component(.day, from: date) == 1
+                        )
+                        .onTapGesture {
+                            vm.selectDate(date)
+                        }
+                    } else {
+                        Color.clear
+                            .frame(height: 50)
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 11)
+                .fill(Color(nsColor: .controlBackgroundColor))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11)
+                        .stroke(Color.primary.opacity(0.07), lineWidth: 1)
+                )
+        )
+    }
+}
+
+struct CalendarDayCell: View {
+    let date: Date
+    let dateKey: String
+    let entry: DailyEntry?
+    let settings: AppSettings
+    let isToday: Bool
+    let isSelected: Bool
+    let showMonthPrefix: Bool
+
+    var body: some View {
+        let dayNum = DateKeyHelper.gregorian.component(.day, from: date)
+        let monthNum = DateKeyHelper.gregorian.component(.month, from: date)
+        let isWeekend = DateKeyHelper.defaultRateType(for: date) == .weekend
+
+        VStack(spacing: 2) {
+            HStack(spacing: 2) {
+                Text(showMonthPrefix ? "\(monthNum)/1" : "\(dayNum)")
+                    .font(.system(size: 11, weight: isToday || isSelected ? .bold : .medium))
+                    .foregroundStyle(
+                        isToday ? .white : (isWeekend ? Color.orange : Color.primary)
+                    )
+                    .padding(.horizontal, isToday ? 5 : 0)
+                    .padding(.vertical, isToday ? 1 : 0)
+                    .background(isToday ? Capsule().fill(Color.blue) : nil)
+
+                Spacer(minLength: 0)
+
+                if settings.showShiftBadgeOnCalendar,
+                   let badge = entry?.shiftTag.badgeText {
+                    Text(badge)
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 3.5)
+                        .padding(.vertical, 0.5)
+                        .background(RoundedRectangle(cornerRadius: 3).fill(shiftColor(entry!.shiftTag)))
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            if let e = entry, e.overtimeMinutes > 0 {
+                Text("+\(OvertimeCalculator.formatHours(e.overtimeMinutes))h")
+                    .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(rateColor(e.rateType))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+
+                if settings.showMoneyOnCalendar && settings.mode != .compOff {
+                    let pay = OvertimeCalculator.payForEntry(e, settings: settings)
+                    if pay > 0 {
+                        Text("¥\(OvertimeCalculator.formatMoney(pay))")
+                            .font(.system(size: 9, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                }
+            } else if let e = entry, e.compOffUsedMinutes > 0 {
+                Text("休\(OvertimeCalculator.formatHours(e.compOffUsedMinutes))h")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.purple)
+                    .lineLimit(1)
+            } else {
+                Text(" ")
+                    .font(.system(size: 10))
+            }
+        }
+        .padding(4)
+        .frame(maxWidth: .infinity)
+        .frame(height: 50)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(cellBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(
+                            isSelected ? Color.blue : Color.primary.opacity(0.05),
+                            lineWidth: isSelected ? 1.8 : 0.8
+                        )
+                )
+        )
+        .contentShape(Rectangle())
+    }
+
+    private var cellBackground: Color {
+        if isSelected {
+            return Color.blue.opacity(0.11)
+        }
+        if let e = entry, e.overtimeMinutes > 0 {
+            return rateColor(e.rateType).opacity(0.07)
+        }
+        return Color(nsColor: .textBackgroundColor).opacity(0.55)
+    }
+
+    private func rateColor(_ type: OvertimeRateType) -> Color {
+        switch type {
+        case .weekday: return .blue
+        case .weekend: return .orange
+        case .holiday: return .red
+        }
+    }
+
+    private func shiftColor(_ tag: ShiftTag) -> Color {
+        switch tag {
+        case .normal: return .gray
+        case .dayShift: return .teal
+        case .nightShift: return .indigo
+        case .leave: return .pink
+        case .compOffUsed: return .purple
+        case .rest: return .gray
+        }
+    }
+}
+
+// MARK: - 3-Second Quick Day Editor
+
+struct QuickDayEditorView: View {
+    @Bindable var vm: AppViewModel
+
+    @State private var inputMode: Int = 0 // 0 = 快捷小时, 1 = 起止时间
+    @State private var startTimeStr: String = "19:00"
+    @State private var endTimeStr: String = "21:30"
+    @State private var breakMinutesStr: String = "0"
+
+    @State private var showMoreDetails: Bool = false
+    @State private var compOffUsedStr: String = "0"
+    @State private var allowanceStr: String = "0"
+    @State private var deductionStr: String = "0"
+    @State private var noteStr: String = ""
+
+    private let presetColumns = Array(repeating: GridItem(.flexible(), spacing: 5), count: 4)
+
+    var body: some View {
+        let entry = vm.selectedEntry
+        let dateObj = DateKeyHelper.date(fromKey: vm.selectedDateKey) ?? Date()
+        let dayHeader = "\(vm.selectedDateKey.dropFirst(5)) \(DateKeyHelper.weekdayChineseLabel(for: dateObj))"
+
+        VStack(alignment: .leading, spacing: 9) {
+            // 标题 + 倍率类型 + 清除
+            HStack(spacing: 6) {
+                Text(dayHeader)
+                    .font(.system(size: 13.5, weight: .bold))
+
+                Picker("", selection: Binding(
+                    get: { entry.rateType },
+                    set: { vm.setRateType($0) }
+                )) {
+                    ForEach(OvertimeRateType.allCases) { rt in
+                        Text("\(rt.shortLabel)\(String(format: "%.1fx", vm.settings.multiplier(for: rt)))").tag(rt)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+
+                if !entry.isEffectivelyEmpty {
+                    Button {
+                        vm.clearSelectedDay()
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.red)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("清空当天记录")
+                }
+            }
+
+            // 班次快捷标签
+            HStack(spacing: 4) {
+                ForEach(ShiftTag.allCases) { tag in
+                    let active = entry.shiftTag == tag
+                    Button(tag.label) {
+                        vm.setShiftTag(tag)
+                    }
+                    .font(.system(size: 11, weight: active ? .bold : .medium))
+                    .foregroundStyle(active ? .white : .secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(
+                        Capsule().fill(active ? Color.blue : Color.secondary.opacity(0.12))
+                    )
+                    .buttonStyle(.plain)
+                }
+            }
+
+            // 模式切换：3秒快捷点选 vs 精确起止时间
+            HStack {
+                Text(vm.settings.mode == .hourly ? "当日工时：" : "加班时长：")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text("\(OvertimeCalculator.formatHours(entry.overtimeMinutes)) 小时")
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .foregroundStyle(.blue)
+                if vm.settings.mode != .compOff && entry.overtimeMinutes > 0 {
+                    let pay = OvertimeCalculator.payForEntry(entry, settings: vm.settings)
+                    Text("· ¥\(OvertimeCalculator.formatMoney(pay))")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.orange)
+                }
+                Spacer()
+                Picker("", selection: $inputMode) {
+                    Text("快捷选").tag(0)
+                    Text("起止时间").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.mini)
+                .frame(width: 112)
+            }
+
+            if inputMode == 0 {
+                // 3 秒大按钮网格
+                LazyVGrid(columns: presetColumns, spacing: 5) {
+                    ForEach(vm.settings.quickHourPresets, id: \.self) { preset in
+                        let presetMin = Int((preset * 60.0).rounded())
+                        let isSelected = entry.overtimeMinutes == presetMin && presetMin > 0
+                        Button("\(OvertimeCalculator.formatHours(presetMin))h") {
+                            vm.setQuickHours(preset)
+                        }
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(isSelected ? .white : .primary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7)
+                                .fill(isSelected ? Color.blue : Color(nsColor: .textBackgroundColor))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7)
+                                        .stroke(isSelected ? Color.blue : Color.primary.opacity(0.1), lineWidth: 1)
+                                )
+                        )
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                // 精细微调行
+                HStack(spacing: 6) {
+                    Button("-0.5h") { vm.adjustMinutes(by: -30) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    Button("+0.5h") { vm.adjustMinutes(by: 30) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    Button("+15m") { vm.adjustMinutes(by: 15) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    Spacer()
+                    Button("清零") { vm.setQuickHours(0) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+            } else {
+                // 精确起止时间输入（自动识别跨夜）
+                VStack(spacing: 6) {
+                    HStack(spacing: 6) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("开始 (HH:MM)").font(.system(size: 10)).foregroundStyle(.secondary)
+                            TextField("19:00", text: $startTimeStr)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12, design: .monospaced))
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("结束 (早于开始=次日)").font(.system(size: 10)).foregroundStyle(.secondary)
+                            TextField("21:30", text: $endTimeStr)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12, design: .monospaced))
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("休(分)").font(.system(size: 10)).foregroundStyle(.secondary)
+                            TextField("0", text: $breakMinutesStr)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 52)
+                                .font(.system(size: 12, design: .monospaced))
+                        }
+                        VStack {
+                            Spacer()
+                            Button("应用") {
+                                vm.applyTimeRange(
+                                    start: startTimeStr,
+                                    end: endTimeStr,
+                                    breakMinutes: Int(breakMinutesStr) ?? 0
+                                )
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+            }
+
+            // 折叠区：补贴 / 扣款 / 调休扣减 / 备注
+            DisclosureGroup("备注 / 补贴扣款 / 请调休", isExpanded: $showMoreDetails) {
+                VStack(spacing: 7) {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("请调休 (小时)").font(.system(size: 10)).foregroundStyle(.secondary)
+                            TextField("0", text: $compOffUsedStr)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12))
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("当日补贴 (¥)").font(.system(size: 10)).foregroundStyle(.secondary)
+                            TextField("0", text: $allowanceStr)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12))
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("当日扣款 (¥)").font(.system(size: 10)).foregroundStyle(.secondary)
+                            TextField("0", text: $deductionStr)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12))
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        TextField("备注（如：项目上线 / 夜班餐补）", text: $noteStr)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12))
+                        Button("保存") {
+                            vm.updateExtras(
+                                compOffUsedHours: Double(compOffUsedStr) ?? 0,
+                                allowance: Double(allowanceStr) ?? 0,
+                                deduction: Double(deductionStr) ?? 0,
+                                note: noteStr
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(.top, 6)
+            }
+            .font(.system(size: 11.5, weight: .medium))
+        }
+        .padding(11)
+        .background(
+            RoundedRectangle(cornerRadius: 11)
+                .fill(Color(nsColor: .controlBackgroundColor))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11)
+                        .stroke(Color.primary.opacity(0.07), lineWidth: 1)
+                )
+        )
+        .onAppear { syncFields(from: vm.selectedEntry) }
+        .onChange(of: vm.selectedDateKey) { _, _ in
+            syncFields(from: vm.selectedEntry)
+        }
+    }
+
+    private func syncFields(from entry: DailyEntry) {
+        startTimeStr = entry.startTime ?? "19:00"
+        endTimeStr = entry.endTime ?? "21:30"
+        breakMinutesStr = "\(entry.breakMinutes)"
+        compOffUsedStr = entry.compOffUsedMinutes > 0
+            ? OvertimeCalculator.formatHours(entry.compOffUsedMinutes)
+            : "0"
+        allowanceStr = entry.allowance > 0 ? OvertimeCalculator.formatMoney(entry.allowance) : "0"
+        deductionStr = entry.deduction > 0 ? OvertimeCalculator.formatMoney(entry.deduction) : "0"
+        noteStr = entry.note
+    }
+}
