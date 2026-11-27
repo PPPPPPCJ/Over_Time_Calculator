@@ -331,7 +331,27 @@ struct SettingsPanelView: View {
                     }
                 }
 
-                // 5. 菜单栏与日历显示偏好
+                // 5. 启动与后台常驻
+                settingsSection("启动方式与后台常驻") {
+                    Toggle(
+                        "开机自动启动（登录 Mac 后静默显示桌面小组件与菜单栏）",
+                        isOn: Binding(
+                            get: { vm.launchAtLoginEnabled },
+                            set: { vm.setLaunchAtLogin($0) }
+                        )
+                    )
+                    .font(.system(size: 12))
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("• 关闭窗口不关小组件：点主窗口左上角红叉（或按 ⌘W）即可隐藏主界面，软件退到后台，桌面小组件与菜单栏图标会一直保留。")
+                        Text("• 随时启动/打开：聚焦搜索（⌘+空格搜「安心记」）、启动台/「应用程序」、顶部菜单栏图标，或直接点桌面小组件上的「打开日历」。")
+                    }
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+
+                // 6. 菜单栏与日历显示偏好
                 settingsSection("菜单栏与日历显示") {
                     Toggle("在顶部菜单栏图标旁显示本周期加班工时", isOn: $draft.showHoursInMenuBar)
                         .font(.system(size: 12))
@@ -378,8 +398,8 @@ struct SettingsPanelView: View {
                             .buttonStyle(.link)
                             .font(.system(size: 11.5))
                         Spacer()
-                        Button("退出安心记") {
-                            NSApplication.shared.terminate(nil)
+                        Button("完全退出（关闭小组件）") {
+                            vm.requestForceQuit()
                         }
                         .buttonStyle(.bordered)
                         .tint(.red)

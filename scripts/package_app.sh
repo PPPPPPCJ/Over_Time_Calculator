@@ -5,9 +5,19 @@ PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="OvertimeBar"
 DISPLAY_NAME="安心记加班"
 BUNDLE_DIR="$PROJECT_DIR/build/${APP_NAME}.app"
+INSTALL_DIR="/Applications/${DISPLAY_NAME}.app"
 CONTENTS_DIR="$BUNDLE_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
+
+INSTALL_APP=false
+ENABLE_LOGIN=false
+for arg in "$@"; do
+    case "$arg" in
+        --install) INSTALL_APP=true ;;
+        --enable-login) ENABLE_LOGIN=true ;;
+    esac
+done
 
 cd "$PROJECT_DIR"
 
@@ -122,6 +132,16 @@ SWIFT
 iconutil -c icns "$ICONSET_DIR" -o "$RESOURCES_DIR/AppIcon.icns"
 rm -rf "$ICONSET_DIR"
 
+mkdir -p "$RESOURCES_DIR/zh-Hans.lproj" "$RESOURCES_DIR/en.lproj"
+cat > "$RESOURCES_DIR/zh-Hans.lproj/InfoPlist.strings" <<EOF
+CFBundleDisplayName = "${DISPLAY_NAME}";
+CFBundleName = "${DISPLAY_NAME}";
+EOF
+cat > "$RESOURCES_DIR/en.lproj/InfoPlist.strings" <<EOF
+CFBundleDisplayName = "${APP_NAME}";
+CFBundleName = "${APP_NAME}";
+EOF
+
 cat > "$CONTENTS_DIR/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -144,11 +164,15 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.1.1</string>
+    <string>1.2.0</string>
     <key>CFBundleVersion</key>
-    <string>3</string>
+    <string>4</string>
+    <key>LSHasLocalizedDisplayName</key>
+    <true/>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>
@@ -158,4 +182,45 @@ EOF
 echo "==> 4. Ad-hoc 签名应用..."
 codesign --force --deep --sign - "$BUNDLE_DIR"
 
-echo "==> 完成！已生成原生应用：$BUNDLE_DIR"
+echo "==> 完成！已生成原生应用：${BUNDLE_DIR}"
+
+if [ "$INSTALL_APP" = true ]; then
+    echo "==> 5. 安装到应用程序目录：${INSTALL_DIR}"
+    pkill -x "$APP_NAME" 2>/dev/null || true
+    sleep 0.3
+    rm -rf "$INSTALL_DIR"
+    ditto "$BUNDLE_DIR" "$INSTALL_DIR"
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$INSTALL_DIR" 2>/dev/null || true
+    echo "==> 已安装到 ${INSTALL_DIR}（支持聚焦搜索、启动台与应用程序文件夹直接启动）"
+fi
+
+if [ "$ENABLE_LOGIN" = true ]; then
+    PLIST_PATH="$HOME/Library/LaunchAgents/com.personal.overtimebar.plist"
+    EXEC_PATH="$BUNDLE_DIR/Contents/MacOS/$APP_NAME"
+    if [ -x "$INSTALL_DIR/Contents/MacOS/$APP_NAME" ]; then
+        EXEC_PATH="$INSTALL_DIR/Contents/MacOS/$APP_NAME"
+    fi
+    mkdir -p "$HOME/Library/LaunchAgents"
+    cat > "$PLIST_PATH" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.personal.overtimebar</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>${EXEC_PATH}</string>
+        <string>--background</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <false/>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+</dict>
+</plist>
+EOF
+    echo "==> 已配置开机静默自启：${PLIST_PATH}"
+fi

@@ -22,6 +22,8 @@ struct DayActivityPoint: Sendable {
 @MainActor
 @Observable
 final class AppViewModel {
+    static let shared = AppViewModel()
+
     private let store: OvertimeStore
     let widgetController = DesktopWidgetController()
 
@@ -37,25 +39,56 @@ final class AppViewModel {
     var now: Date = Date()
     var toastMessage: String?
     var toastIsError: Bool = false
+    var launchAtLoginEnabled: Bool = LaunchAtLoginManager.isEnabled
 
     private var timerTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var openMainWindowAction: (() -> Void)?
+    private var forceQuitAction: (() -> Void)?
 
-    func registerOpenMainWindow(_ action: @escaping () -> Void) {
-        self.openMainWindowAction = action
+    var isInstalledInApplications: Bool {
+        LaunchAtLoginManager.isInstalledInApplications
+    }
+
+    func registerLifecycleHandlers(
+        openMainWindow: @escaping () -> Void,
+        forceQuit: @escaping () -> Void
+    ) {
+        self.openMainWindowAction = openMainWindow
+        self.forceQuitAction = forceQuit
         ensureDesktopWidgetAttached()
+    }
+
+    func openMainWindow() {
+        openMainWindowAction?()
+    }
+
+    func requestForceQuit() {
+        if let forceQuitAction {
+            forceQuitAction()
+        } else {
+            NSApplication.shared.terminate(nil)
+        }
+    }
+
+    func refreshLaunchAtLoginStatus() {
+        launchAtLoginEnabled = LaunchAtLoginManager.isEnabled
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            try LaunchAtLoginManager.setEnabled(enabled)
+            launchAtLoginEnabled = LaunchAtLoginManager.isEnabled
+            showToast(enabled ? "已开启开机自启（登录后自动显示桌面小组件）" : "已关闭开机自启")
+        } catch {
+            launchAtLoginEnabled = LaunchAtLoginManager.isEnabled
+            showToast("设置开机自启失败：\(error.localizedDescription)", isError: true)
+        }
     }
 
     func ensureDesktopWidgetAttached() {
         widgetController.attach(vm: self) { [weak self] in
-            NSApplication.shared.activate()
-            if let openAction = self?.openMainWindowAction {
-                openAction()
-            }
-            for window in NSApplication.shared.windows where window.canBecomeMain {
-                window.makeKeyAndOrderFront(nil)
-            }
+            self?.openMainWindow()
         }
     }
 

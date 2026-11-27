@@ -174,6 +174,19 @@ do {
     )
 }
 
+print("▶ Suite 4: 开机自启 LaunchAgent 配置生成与转义")
+do {
+    let plist = LaunchAgentConfig.renderPlist(executablePath: "/Applications/安心记加班.app/Contents/MacOS/OvertimeBar")
+    expect(plist.contains("<string>com.personal.overtimebar</string>"), "LaunchAgent Label 正确")
+    expect(plist.contains("<string>/Applications/安心记加班.app/Contents/MacOS/OvertimeBar</string>"), "LaunchAgent 可执行文件路径正确")
+    expect(plist.contains("<string>--background</string>"), "LaunchAgent 包含静默后台启动参数 --background")
+    expect(plist.contains("<key>RunAtLoad</key>\n    <true/>"), "LaunchAgent 开启登录自动运行")
+    expect(plist.contains("<key>KeepAlive</key>\n    <false/>"), "LaunchAgent 不强行复活手动退出的进程")
+
+    let escaped = LaunchAgentConfig.renderPlist(executablePath: "/Users/a&b/<test>/OvertimeBar")
+    expect(escaped.contains("/Users/a&amp;b/&lt;test&gt;/OvertimeBar"), "LaunchAgent 路径 XML 特殊字符正确转义")
+}
+
 print("\n测试汇总：通过 \(passed) 项，失败 \(failed) 项")
 if failed > 0 {
     exit(1)

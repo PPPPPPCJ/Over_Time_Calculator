@@ -5,7 +5,6 @@ import SwiftUI
 struct RootPopoverView: View {
     @Bindable var vm: AppViewModel
     let isStandaloneWindow: Bool
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -52,10 +51,11 @@ struct RootPopoverView: View {
         )
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
-            vm.registerOpenMainWindow {
-                openWindow(id: "standalone")
+            vm.ensureDesktopWidgetAttached()
+            vm.refreshLaunchAtLoginStatus()
+            if !isStandaloneWindow {
+                NSApplication.shared.activate()
             }
-            NSApplication.shared.activate()
         }
     }
 
@@ -123,8 +123,7 @@ struct RootPopoverView: View {
 
             if !isStandaloneWindow {
                 Button {
-                    NSApplication.shared.activate()
-                    openWindow(id: "standalone")
+                    vm.openMainWindow()
                 } label: {
                     Image(systemName: "macwindow.badge.plus")
                         .font(.system(size: 13))
