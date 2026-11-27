@@ -324,13 +324,15 @@ final class AppViewModel {
         visible: Bool? = nil,
         size: DesktopWidgetSize? = nil,
         alwaysOnTop: Bool? = nil,
-        locked: Bool? = nil
+        locked: Bool? = nil,
+        opacity: Double? = nil
     ) {
         var next = settings
         if let visible { next.showDesktopWidget = visible }
         if let size { next.desktopWidgetSize = size }
         if let alwaysOnTop { next.desktopWidgetAlwaysOnTop = alwaysOnTop }
         if let locked { next.desktopWidgetLocked = locked }
+        if let opacity { next.desktopWidgetOpacity = min(1.0, max(0.0, opacity)) }
         store.updateSettings(next)
         syncFromStore()
         widgetController.syncWithSettings()

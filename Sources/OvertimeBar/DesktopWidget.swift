@@ -5,14 +5,16 @@ import SwiftUI
 // MARK: - 原生毛玻璃背景桥接
 
 struct FrostedGlassBackground: NSViewRepresentable {
-    var material: NSVisualEffectView.Material = .popover
+    var material: NSVisualEffectView.Material = .underWindowBackground
     var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+    var alpha: Double = 0.32
 
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.material = material
         view.blendingMode = blendingMode
         view.state = .active
+        view.alphaValue = CGFloat(alpha)
         view.wantsLayer = true
         return view
     }
@@ -21,6 +23,7 @@ struct FrostedGlassBackground: NSViewRepresentable {
         nsView.material = material
         nsView.blendingMode = blendingMode
         nsView.state = .active
+        nsView.alphaValue = CGFloat(alpha)
     }
 }
 
@@ -87,6 +90,8 @@ final class DesktopWidgetController: NSObject, NSWindowDelegate {
         }
 
         panel.isMovableByWindowBackground = !vm.settings.desktopWidgetLocked
+        panel.hasShadow = vm.settings.desktopWidgetOpacity >= 0.2
+        panel.invalidateShadow()
         panel.orderFront(nil)
     }
 
@@ -188,6 +193,7 @@ struct DesktopWidgetContentView: View {
     var body: some View {
         let summary = vm.currentMonthDesktopSummary
         let cfg = vm.settings
+        let opacity = cfg.desktopWidgetOpacity
 
         Group {
             if cfg.desktopWidgetSize == .small {
@@ -196,15 +202,23 @@ struct DesktopWidgetContentView: View {
                 mediumCard(summary: summary, cfg: cfg)
             }
         }
+        .shadow(color: .black.opacity(opacity < 0.5 ? 0.32 : 0.08), radius: 2, y: 1)
         .frame(width: cfg.desktopWidgetSize.width, height: cfg.desktopWidgetSize.height)
         .background(
             ZStack {
-                FrostedGlassBackground(material: .popover, blendingMode: .behindWindow)
+                if opacity > 0.01 {
+                    FrostedGlassBackground(
+                        material: .underWindowBackground,
+                        blendingMode: .behindWindow,
+                        alpha: opacity
+                    )
+                }
+                // 轻薄液态玻璃高光层，贴近 macOS 26 系统小组件通透质感
                 LinearGradient(
                     colors: [
-                        Color.blue.opacity(0.08),
+                        Color.white.opacity(0.08 + opacity * 0.04),
                         Color.clear,
-                        Color.primary.opacity(0.02)
+                        Color.black.opacity(opacity * 0.14)
                     ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
@@ -216,7 +230,11 @@ struct DesktopWidgetContentView: View {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .strokeBorder(
                     LinearGradient(
-                        colors: [Color.white.opacity(0.45), Color.primary.opacity(0.12)],
+                        colors: [
+                            Color.white.opacity(0.42),
+                            Color.white.opacity(0.14),
+                            Color.white.opacity(0.24)
+                        ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
@@ -329,17 +347,19 @@ struct DesktopWidgetContentView: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(secondaryKpiText(summary: summary, cfg: cfg))
-                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(secondaryKpiColor(cfg: cfg))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                     Text("平时 \(OvertimeCalculator.formatHours(summary.weekdayMinutes))h · 周末 \(OvertimeCalculator.formatHours(summary.weekendMinutes))h · 节 \(OvertimeCalculator.formatHours(summary.holidayMinutes))h")
                         .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
             }
-            .frame(width: 158, alignment: .leading)
+            .frame(width: 162, alignment: .leading)
 
             Divider()
                 .padding(.vertical, 6)
@@ -434,7 +454,7 @@ struct DesktopWidgetContentView: View {
     private func secondaryKpiText(summary: CycleSummary, cfg: AppSettings) -> String {
         switch cfg.mode {
         case .standard:
-            return "加班费 ¥\(OvertimeCalculator.formatMoney(summary.overtimePay)) · 预计 ¥\(OvertimeCalculator.formatMoney(summary.estimatedTotalPay))"
+            return "加班费 ¥\(Int(summary.overtimePay.rounded())) · 到手 ¥\(Int(summary.estimatedTotalPay.rounded()))"
         case .hourly:
             return "本周期收入 ¥\(OvertimeCalculator.formatMoney(summary.estimatedTotalPay))"
         case .compOff:
@@ -472,7 +492,11 @@ struct DesktopWidgetContentView: View {
             .padding(.vertical, 6)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(filled ? tint : Color.primary.opacity(0.07))
+                    .fill(filled ? tint : Color.white.opacity(0.11))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.white.opacity(filled ? 0 : 0.14), lineWidth: 0.6)
+                    )
             )
         }
         .buttonStyle(.plain)
@@ -515,6 +539,21 @@ struct DesktopWidgetContentView: View {
         }
         Button(cfg.desktopWidgetSize == .medium ? "✓ 中卡片（含快捷打卡）" : "中卡片（含快捷打卡）") {
             vm.updateDesktopWidgetPreferences(size: .medium)
+        }
+        Divider()
+        Menu("背景透明度（当前 \(Int((cfg.desktopWidgetOpacity * 100).rounded()))%）") {
+            let presets: [(String, Double)] = [
+                ("纯透明（0% · 仅玻璃边框）", 0.0),
+                ("极透液态玻璃（15%）", 0.15),
+                ("清透玻璃（32% · 推荐）", 0.32),
+                ("柔和磨砂（55%）", 0.55),
+                ("浓厚毛玻璃（85%）", 0.85)
+            ]
+            ForEach(presets, id: \.1) { title, value in
+                Button(abs(cfg.desktopWidgetOpacity - value) < 0.03 ? "✓ \(title)" : title) {
+                    vm.updateDesktopWidgetPreferences(opacity: value)
+                }
+            }
         }
         Divider()
         Button(cfg.desktopWidgetAlwaysOnTop ? "切换为：贴在桌面壁纸层" : "切换为：置顶悬浮显示") {

@@ -198,6 +198,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var desktopWidgetSize: DesktopWidgetSize
     public var desktopWidgetAlwaysOnTop: Bool      // false=贴桌面壁纸层，true=置顶悬浮
     public var desktopWidgetLocked: Bool           // 锁定位置防止误拖
+    public var desktopWidgetOpacity: Double        // 0.0（纯透明）~ 1.0（浓毛玻璃），默认 0.32 清透玻璃
     public var desktopWidgetX: Double?             // 记住上次桌面 X 坐标
     public var desktopWidgetY: Double?             // 记住上次桌面 Y 坐标
 
@@ -223,6 +224,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         desktopWidgetSize: .medium,
         desktopWidgetAlwaysOnTop: false,
         desktopWidgetLocked: false,
+        desktopWidgetOpacity: 0.32,
         desktopWidgetX: nil,
         desktopWidgetY: nil
     )
@@ -249,6 +251,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         desktopWidgetSize: DesktopWidgetSize = .medium,
         desktopWidgetAlwaysOnTop: Bool = false,
         desktopWidgetLocked: Bool = false,
+        desktopWidgetOpacity: Double = 0.32,
         desktopWidgetX: Double? = nil,
         desktopWidgetY: Double? = nil
     ) {
@@ -273,11 +276,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.desktopWidgetSize = desktopWidgetSize
         self.desktopWidgetAlwaysOnTop = desktopWidgetAlwaysOnTop
         self.desktopWidgetLocked = desktopWidgetLocked
+        self.desktopWidgetOpacity = min(1.0, max(0.0, desktopWidgetOpacity))
         self.desktopWidgetX = desktopWidgetX
         self.desktopWidgetY = desktopWidgetY
     }
 
-    /// 兼容旧版 v1.0 JSON 存档（缺失新增小组件字段时自动采用默认值）
+    /// 兼容旧版 v1.0 / v1.1 JSON 存档（缺失新增小组件字段时自动采用默认值）
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = AppSettings.default
@@ -303,6 +307,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             desktopWidgetSize: try c.decodeIfPresent(DesktopWidgetSize.self, forKey: .desktopWidgetSize) ?? d.desktopWidgetSize,
             desktopWidgetAlwaysOnTop: try c.decodeIfPresent(Bool.self, forKey: .desktopWidgetAlwaysOnTop) ?? d.desktopWidgetAlwaysOnTop,
             desktopWidgetLocked: try c.decodeIfPresent(Bool.self, forKey: .desktopWidgetLocked) ?? d.desktopWidgetLocked,
+            desktopWidgetOpacity: try c.decodeIfPresent(Double.self, forKey: .desktopWidgetOpacity) ?? d.desktopWidgetOpacity,
             desktopWidgetX: try c.decodeIfPresent(Double.self, forKey: .desktopWidgetX),
             desktopWidgetY: try c.decodeIfPresent(Double.self, forKey: .desktopWidgetY)
         )

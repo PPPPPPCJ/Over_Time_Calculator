@@ -168,8 +168,9 @@ do {
         legacyDecoded.cycleStartDay == 26
             && legacyDecoded.showDesktopWidget == true
             && legacyDecoded.desktopWidgetSize == .medium
-            && legacyDecoded.desktopWidgetAlwaysOnTop == false,
-        "旧版 v1.0 设置 JSON 自动向后兼容桌面小组件默认值"
+            && legacyDecoded.desktopWidgetAlwaysOnTop == false
+            && abs(legacyDecoded.desktopWidgetOpacity - 0.32) < 0.001,
+        "旧版 v1.0 设置 JSON 自动向后兼容桌面小组件与透明度默认值"
     )
 }
 

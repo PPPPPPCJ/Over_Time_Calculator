@@ -290,6 +290,29 @@ struct SettingsPanelView: View {
                     .pickerStyle(.segmented)
                     .disabled(!draft.showDesktopWidget)
 
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text("背景不透明度（拖滑块实时生效）")
+                                .font(.system(size: 11.5))
+                            Spacer()
+                            Text("\(Int((draft.desktopWidgetOpacity * 100).rounded()))%")
+                                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.blue)
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { draft.desktopWidgetOpacity },
+                                set: { val in
+                                    draft.desktopWidgetOpacity = val
+                                    vm.updateDesktopWidgetPreferences(opacity: val)
+                                }
+                            ),
+                            in: 0.0...1.0,
+                            step: 0.01
+                        )
+                        .disabled(!draft.showDesktopWidget)
+                    }
+
                     Toggle("始终置顶悬浮（关闭则贴在桌面壁纸层，不遮挡其他窗口）", isOn: $draft.desktopWidgetAlwaysOnTop)
                         .font(.system(size: 11.5))
                         .disabled(!draft.showDesktopWidget)
