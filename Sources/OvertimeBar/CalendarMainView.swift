@@ -52,6 +52,9 @@ struct RootPopoverView: View {
         )
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
+            vm.registerOpenMainWindow {
+                openWindow(id: "standalone")
+            }
             NSApplication.shared.activate()
         }
     }
@@ -107,6 +110,16 @@ struct RootPopoverView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .frame(width: 146)
+
+            Button {
+                vm.updateDesktopWidgetPreferences(visible: !vm.settings.showDesktopWidget)
+            } label: {
+                Image(systemName: vm.settings.showDesktopWidget ? "rectangle.on.rectangle.circle.fill" : "rectangle.on.rectangle.circle")
+                    .font(.system(size: 14))
+                    .foregroundStyle(vm.settings.showDesktopWidget ? Color.blue : Color.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help(vm.settings.showDesktopWidget ? "隐藏桌面小组件" : "在桌面显示小组件")
 
             if !isStandaloneWindow {
                 Button {

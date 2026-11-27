@@ -12,10 +12,18 @@ enum PopoverTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+struct DayActivityPoint: Sendable {
+    let dateKey: String
+    let shortLabel: String
+    let minutes: Int
+    let isToday: Bool
+}
+
 @MainActor
 @Observable
 final class AppViewModel {
     private let store: OvertimeStore
+    let widgetController = DesktopWidgetController()
 
     var settings: AppSettings
     var entries: [String: DailyEntry]
@@ -32,6 +40,24 @@ final class AppViewModel {
 
     private var timerTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
+    private var openMainWindowAction: (() -> Void)?
+
+    func registerOpenMainWindow(_ action: @escaping () -> Void) {
+        self.openMainWindowAction = action
+        ensureDesktopWidgetAttached()
+    }
+
+    func ensureDesktopWidgetAttached() {
+        widgetController.attach(vm: self) { [weak self] in
+            NSApplication.shared.activate()
+            if let openAction = self?.openMainWindowAction {
+                openAction()
+            }
+            for window in NSApplication.shared.windows where window.canBecomeMain {
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
+    }
 
     init(store: OvertimeStore = OvertimeStore()) {
         self.store = store
@@ -64,6 +90,38 @@ final class AppViewModel {
 
     var cycleSummary: CycleSummary {
         OvertimeCalculator.summarize(entries: entries, cycle: currentCycle, settings: settings)
+    }
+
+    /// 桌面小组件固定聚焦「当前真实所在考勤周期/本月」的加班汇总，不受主窗口翻看历史月份影响
+    var currentMonthDesktopSummary: CycleSummary {
+        let today = Date()
+        let anchor = DateKeyHelper.anchorYearMonth(for: today, cycleStartDay: settings.cycleStartDay)
+        let activeCycle = DateKeyHelper.cycleRange(
+            anchorYear: anchor.year,
+            anchorMonth: anchor.month,
+            cycleStartDay: settings.cycleStartDay
+        )
+        return OvertimeCalculator.summarize(entries: entries, cycle: activeCycle, settings: settings)
+    }
+
+    var lastSevenDaysActivity: [DayActivityPoint] {
+        let cal = DateKeyHelper.gregorian
+        let today = Date()
+        let todayStr = DateKeyHelper.dateKey(from: today, calendar: cal)
+        let weekdayShorts = ["", "日", "一", "二", "三", "四", "五", "六"]
+
+        return (-6...0).compactMap { offset in
+            guard let dt = cal.date(byAdding: .day, value: offset, to: today) else { return nil }
+            let key = DateKeyHelper.dateKey(from: dt, calendar: cal)
+            let wd = DateKeyHelper.weekday(for: dt, calendar: cal)
+            let label = key == todayStr ? "今" : ((1...7).contains(wd) ? weekdayShorts[wd] : "")
+            return DayActivityPoint(
+                dateKey: key,
+                shortLabel: label,
+                minutes: entries[key]?.overtimeMinutes ?? 0,
+                isToday: key == todayStr
+            )
+        }
     }
 
     var todayKey: String {
@@ -250,6 +308,42 @@ final class AppViewModel {
         activeTab = .calendar
     }
 
+    func quickAddToday(minutes delta: Int) {
+        let key = todayKey
+        var entry = entries[key] ?? DailyEntry(
+            dateKey: key,
+            rateType: DateKeyHelper.defaultRateType(forDateKey: key)
+        )
+        entry.overtimeMinutes = max(0, min(24 * 60, entry.overtimeMinutes + delta))
+        store.upsertEntry(entry)
+        syncFromStore()
+        showToast("今日已累计 \(OvertimeCalculator.formatHours(entry.overtimeMinutes)) 小时")
+    }
+
+    func updateDesktopWidgetPreferences(
+        visible: Bool? = nil,
+        size: DesktopWidgetSize? = nil,
+        alwaysOnTop: Bool? = nil,
+        locked: Bool? = nil
+    ) {
+        var next = settings
+        if let visible { next.showDesktopWidget = visible }
+        if let size { next.desktopWidgetSize = size }
+        if let alwaysOnTop { next.desktopWidgetAlwaysOnTop = alwaysOnTop }
+        if let locked { next.desktopWidgetLocked = locked }
+        store.updateSettings(next)
+        syncFromStore()
+        widgetController.syncWithSettings()
+    }
+
+    func updateDesktopWidgetPosition(x: Double, y: Double) {
+        var next = settings
+        next.desktopWidgetX = x
+        next.desktopWidgetY = y
+        store.updateSettings(next)
+        self.settings = store.snapshot.settings
+    }
+
     // MARK: - Settings
 
     func saveSettings(_ newSettings: AppSettings) {
@@ -261,6 +355,7 @@ final class AppViewModel {
             anchorYear = anchor.year
             anchorMonth = anchor.month
         }
+        widgetController.syncWithSettings()
         showToast("设置已生效")
     }
 

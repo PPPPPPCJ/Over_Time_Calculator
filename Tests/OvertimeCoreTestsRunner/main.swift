@@ -140,6 +140,37 @@ do {
     expect(recoveredStore.snapshot.entries.isEmpty, "损坏的 store.json 安全降级不崩溃")
     let filesInDir = (try? FileManager.default.contentsOfDirectory(atPath: tempDir.path)) ?? []
     expect(filesInDir.contains(where: { $0.hasPrefix("store.corrupted.") }), "损坏文件自动备份留档")
+
+    // 向后兼容：解码不含桌面小组件新字段的 v1.0 旧版 AppSettings JSON
+    let legacyJson = """
+    {
+      "mode": "standard",
+      "cycleStartDay": 26,
+      "baseSalary": 8000,
+      "useCustomHourlyRate": false,
+      "customHourlyRate": 30,
+      "weekdayMultiplier": 1.5,
+      "weekendMultiplier": 2.0,
+      "holidayMultiplier": 3.0,
+      "hourlyModeUsesMultipliers": false,
+      "hoursPerWorkday": 8.0,
+      "monthlyHealthLimitHours": 36.0,
+      "fixedMonthlyAllowance": 0,
+      "fixedMonthlyDeduction": 0,
+      "quickHourPresets": [1.0, 2.0, 3.0],
+      "showHoursInMenuBar": true,
+      "showMoneyOnCalendar": true,
+      "showShiftBadgeOnCalendar": true
+    }
+    """
+    let legacyDecoded = try JSONDecoder().decode(AppSettings.self, from: Data(legacyJson.utf8))
+    expect(
+        legacyDecoded.cycleStartDay == 26
+            && legacyDecoded.showDesktopWidget == true
+            && legacyDecoded.desktopWidgetSize == .medium
+            && legacyDecoded.desktopWidgetAlwaysOnTop == false,
+        "旧版 v1.0 设置 JSON 自动向后兼容桌面小组件默认值"
+    )
 }
 
 print("\n测试汇总：通过 \(passed) 项，失败 \(failed) 项")

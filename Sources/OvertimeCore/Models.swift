@@ -95,6 +95,31 @@ public enum HealthLevel: String, Sendable {
     case exceeded
 }
 
+public enum DesktopWidgetSize: String, Codable, CaseIterable, Sendable, Identifiable {
+    case small
+    case medium
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .small: return "小卡片（紧凑）"
+        case .medium: return "中卡片（含快捷打卡）"
+        }
+    }
+
+    public var width: Double {
+        switch self {
+        case .small: return 176
+        case .medium: return 360
+        }
+    }
+
+    public var height: Double {
+        176
+    }
+}
+
 public struct DailyEntry: Codable, Equatable, Sendable, Identifiable {
     public var id: String { dateKey }
     public var dateKey: String                // YYYY-MM-DD
@@ -169,6 +194,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var showHoursInMenuBar: Bool            // 菜单栏图标旁直接展示本周期工时
     public var showMoneyOnCalendar: Bool           // 日历格显示金额
     public var showShiftBadgeOnCalendar: Bool      // 日历格显示班次角标
+    public var showDesktopWidget: Bool             // 在桌面显示常驻毛玻璃小组件
+    public var desktopWidgetSize: DesktopWidgetSize
+    public var desktopWidgetAlwaysOnTop: Bool      // false=贴桌面壁纸层，true=置顶悬浮
+    public var desktopWidgetLocked: Bool           // 锁定位置防止误拖
+    public var desktopWidgetX: Double?             // 记住上次桌面 X 坐标
+    public var desktopWidgetY: Double?             // 记住上次桌面 Y 坐标
 
     public static let `default` = AppSettings(
         mode: .standard,
@@ -187,7 +218,13 @@ public struct AppSettings: Codable, Equatable, Sendable {
         quickHourPresets: [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 8.0],
         showHoursInMenuBar: true,
         showMoneyOnCalendar: true,
-        showShiftBadgeOnCalendar: true
+        showShiftBadgeOnCalendar: true,
+        showDesktopWidget: true,
+        desktopWidgetSize: .medium,
+        desktopWidgetAlwaysOnTop: false,
+        desktopWidgetLocked: false,
+        desktopWidgetX: nil,
+        desktopWidgetY: nil
     )
 
     public init(
@@ -207,7 +244,13 @@ public struct AppSettings: Codable, Equatable, Sendable {
         quickHourPresets: [Double],
         showHoursInMenuBar: Bool,
         showMoneyOnCalendar: Bool,
-        showShiftBadgeOnCalendar: Bool
+        showShiftBadgeOnCalendar: Bool,
+        showDesktopWidget: Bool = true,
+        desktopWidgetSize: DesktopWidgetSize = .medium,
+        desktopWidgetAlwaysOnTop: Bool = false,
+        desktopWidgetLocked: Bool = false,
+        desktopWidgetX: Double? = nil,
+        desktopWidgetY: Double? = nil
     ) {
         self.mode = mode
         self.cycleStartDay = min(28, max(1, cycleStartDay))
@@ -226,6 +269,43 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.showHoursInMenuBar = showHoursInMenuBar
         self.showMoneyOnCalendar = showMoneyOnCalendar
         self.showShiftBadgeOnCalendar = showShiftBadgeOnCalendar
+        self.showDesktopWidget = showDesktopWidget
+        self.desktopWidgetSize = desktopWidgetSize
+        self.desktopWidgetAlwaysOnTop = desktopWidgetAlwaysOnTop
+        self.desktopWidgetLocked = desktopWidgetLocked
+        self.desktopWidgetX = desktopWidgetX
+        self.desktopWidgetY = desktopWidgetY
+    }
+
+    /// 兼容旧版 v1.0 JSON 存档（缺失新增小组件字段时自动采用默认值）
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AppSettings.default
+        self.init(
+            mode: try c.decodeIfPresent(AccountingMode.self, forKey: .mode) ?? d.mode,
+            cycleStartDay: try c.decodeIfPresent(Int.self, forKey: .cycleStartDay) ?? d.cycleStartDay,
+            baseSalary: try c.decodeIfPresent(Double.self, forKey: .baseSalary) ?? d.baseSalary,
+            useCustomHourlyRate: try c.decodeIfPresent(Bool.self, forKey: .useCustomHourlyRate) ?? d.useCustomHourlyRate,
+            customHourlyRate: try c.decodeIfPresent(Double.self, forKey: .customHourlyRate) ?? d.customHourlyRate,
+            weekdayMultiplier: try c.decodeIfPresent(Double.self, forKey: .weekdayMultiplier) ?? d.weekdayMultiplier,
+            weekendMultiplier: try c.decodeIfPresent(Double.self, forKey: .weekendMultiplier) ?? d.weekendMultiplier,
+            holidayMultiplier: try c.decodeIfPresent(Double.self, forKey: .holidayMultiplier) ?? d.holidayMultiplier,
+            hourlyModeUsesMultipliers: try c.decodeIfPresent(Bool.self, forKey: .hourlyModeUsesMultipliers) ?? d.hourlyModeUsesMultipliers,
+            hoursPerWorkday: try c.decodeIfPresent(Double.self, forKey: .hoursPerWorkday) ?? d.hoursPerWorkday,
+            monthlyHealthLimitHours: try c.decodeIfPresent(Double.self, forKey: .monthlyHealthLimitHours) ?? d.monthlyHealthLimitHours,
+            fixedMonthlyAllowance: try c.decodeIfPresent(Double.self, forKey: .fixedMonthlyAllowance) ?? d.fixedMonthlyAllowance,
+            fixedMonthlyDeduction: try c.decodeIfPresent(Double.self, forKey: .fixedMonthlyDeduction) ?? d.fixedMonthlyDeduction,
+            quickHourPresets: try c.decodeIfPresent([Double].self, forKey: .quickHourPresets) ?? d.quickHourPresets,
+            showHoursInMenuBar: try c.decodeIfPresent(Bool.self, forKey: .showHoursInMenuBar) ?? d.showHoursInMenuBar,
+            showMoneyOnCalendar: try c.decodeIfPresent(Bool.self, forKey: .showMoneyOnCalendar) ?? d.showMoneyOnCalendar,
+            showShiftBadgeOnCalendar: try c.decodeIfPresent(Bool.self, forKey: .showShiftBadgeOnCalendar) ?? d.showShiftBadgeOnCalendar,
+            showDesktopWidget: try c.decodeIfPresent(Bool.self, forKey: .showDesktopWidget) ?? d.showDesktopWidget,
+            desktopWidgetSize: try c.decodeIfPresent(DesktopWidgetSize.self, forKey: .desktopWidgetSize) ?? d.desktopWidgetSize,
+            desktopWidgetAlwaysOnTop: try c.decodeIfPresent(Bool.self, forKey: .desktopWidgetAlwaysOnTop) ?? d.desktopWidgetAlwaysOnTop,
+            desktopWidgetLocked: try c.decodeIfPresent(Bool.self, forKey: .desktopWidgetLocked) ?? d.desktopWidgetLocked,
+            desktopWidgetX: try c.decodeIfPresent(Double.self, forKey: .desktopWidgetX),
+            desktopWidgetY: try c.decodeIfPresent(Double.self, forKey: .desktopWidgetY)
+        )
     }
 
     public func multiplier(for rateType: OvertimeRateType) -> Double {

@@ -277,7 +277,38 @@ struct SettingsPanelView: View {
                     numberRow("月度健康提醒上限（小时）", value: $draft.monthlyHealthLimitHours)
                 }
 
-                // 4. 菜单栏与日历显示偏好
+                // 4. 桌面小组件设置
+                settingsSection("桌面小组件（一眼看清本月加班时长）") {
+                    Toggle("在桌面显示常驻毛玻璃小组件", isOn: $draft.showDesktopWidget)
+                        .font(.system(size: 12))
+
+                    Picker("卡片尺寸", selection: $draft.desktopWidgetSize) {
+                        ForEach(DesktopWidgetSize.allCases) { sz in
+                            Text(sz.label).tag(sz)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(!draft.showDesktopWidget)
+
+                    Toggle("始终置顶悬浮（关闭则贴在桌面壁纸层，不遮挡其他窗口）", isOn: $draft.desktopWidgetAlwaysOnTop)
+                        .font(.system(size: 11.5))
+                        .disabled(!draft.showDesktopWidget)
+
+                    HStack {
+                        Toggle("锁定小组件位置（防误拖）", isOn: $draft.desktopWidgetLocked)
+                            .font(.system(size: 11.5))
+                            .disabled(!draft.showDesktopWidget)
+                        Spacer()
+                        Button("重置到右上角") {
+                            vm.widgetController.resetPositionToTopRight()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(!draft.showDesktopWidget)
+                    }
+                }
+
+                // 5. 菜单栏与日历显示偏好
                 settingsSection("菜单栏与日历显示") {
                     Toggle("在顶部菜单栏图标旁显示本周期加班工时", isOn: $draft.showHoursInMenuBar)
                         .font(.system(size: 12))
@@ -340,6 +371,9 @@ struct SettingsPanelView: View {
             presetsText = draft.quickHourPresets
                 .map { OvertimeCalculator.formatHours(Int(($0 * 60).rounded())) }
                 .joined(separator: ",")
+        }
+        .onChange(of: vm.settings) { _, updated in
+            draft = updated
         }
     }
 
