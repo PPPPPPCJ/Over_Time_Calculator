@@ -87,14 +87,37 @@ public enum DateKeyHelper {
         return (1...7).contains(idx) ? labels[idx] : ""
     }
 
+    /// 优先按国务院法定节假日/调休补班表判断默认倍率类型，未命中则按周六/周日判断
     public static func defaultRateType(for date: Date, calendar: Calendar = gregorian) -> OvertimeRateType {
+        let key = dateKey(from: date, calendar: calendar)
+        if let special = HolidayCalendar.info(forDateKey: key) {
+            return special.recommendedRateType
+        }
         let wd = weekday(for: date, calendar: calendar)
         return (wd == 1 || wd == 7) ? .weekend : .weekday
     }
 
     public static func defaultRateType(forDateKey key: String, calendar: Calendar = gregorian) -> OvertimeRateType {
+        if let special = HolidayCalendar.info(forDateKey: key) {
+            return special.recommendedRateType
+        }
         guard let date = date(fromKey: key, calendar: calendar) else { return .weekday }
-        return defaultRateType(for: date, calendar: calendar)
+        let wd = weekday(for: date, calendar: calendar)
+        return (wd == 1 || wd == 7) ? .weekend : .weekday
+    }
+
+    /// 判断某天是否为纯自然周末（不考虑调休，用于日历基础配色参考）
+    public static func isNaturalWeekend(_ date: Date, calendar: Calendar = gregorian) -> Bool {
+        let wd = weekday(for: date, calendar: calendar)
+        return wd == 1 || wd == 7
+    }
+
+    /// 按天数偏移 dateKey（供键盘方向键切日与连录自动跳下一天使用）
+    public static func shiftDateKey(_ key: String, byDays delta: Int, calendar: Calendar = gregorian) -> String? {
+        guard let dt = date(fromKey: key, calendar: calendar),
+              let shifted = calendar.date(byAdding: .day, value: delta, to: dt)
+        else { return nil }
+        return dateKey(from: shifted, calendar: calendar)
     }
 
     /// 根据“锚定年月”与“考勤周期起始日”计算周期范围。
@@ -270,11 +293,27 @@ public enum OvertimeCalculator {
         }
     }
 
+    /// 获取指定考勤周期实际生效的费率配置（若该历史周期已锁定费率快照，则使用当期快照，防止涨薪篡改旧账单）
+    public static func effectiveSettings(
+        for cycle: PayCycleRange,
+        globalSettings: AppSettings,
+        cycleSnapshots: [String: CycleRateSnapshot] = [:]
+    ) -> (settings: AppSettings, isLocked: Bool) {
+        if let snap = cycleSnapshots[cycle.cycleKey] {
+            return (globalSettings.applyingRateSnapshot(snap), true)
+        }
+        return (globalSettings, false)
+    }
+
     public static func summarize(
         entries: [String: DailyEntry],
         cycle: PayCycleRange,
-        settings: AppSettings
+        settings globalSettings: AppSettings,
+        cycleSnapshots: [String: CycleRateSnapshot] = [:]
     ) -> CycleSummary {
+        let resolved = effectiveSettings(for: cycle, globalSettings: globalSettings, cycleSnapshots: cycleSnapshots)
+        let settings = resolved.settings
+
         var totalMin = 0
         var weekdayMin = 0
         var weekendMin = 0
@@ -372,7 +411,83 @@ public enum OvertimeCalculator {
             cycleCompOffUsedMinutes: cycleCompUsed,
             allTimeRemainingCompOffMinutes: allTimeEarned - allTimeUsed,
             healthUsageRatio: ratio,
-            healthLevel: healthLevel
+            healthLevel: healthLevel,
+            isRateLocked: resolved.isLocked,
+            effectiveBaseSalary: settings.baseSalary
+        )
+    }
+
+    /// 获取当前周期内所有已记录的明细列表（按日期升序，供统计明细页对账展示）
+    public static func recordedEntries(in cycle: PayCycleRange, entries: [String: DailyEntry]) -> [DailyEntry] {
+        entries.values
+            .filter { $0.dateKey >= cycle.startKey && $0.dateKey <= cycle.endKey && !$0.isEffectivelyEmpty }
+            .sorted { $0.dateKey < $1.dateKey }
+    }
+
+    /// 生成近 N 个考勤周期的趋势数据（供统计页柱状图展示）
+    public static func recentCyclesTrend(
+        entries: [String: DailyEntry],
+        anchorYear: Int,
+        anchorMonth: Int,
+        count: Int = 6,
+        settings: AppSettings,
+        cycleSnapshots: [String: CycleRateSnapshot] = [:]
+    ) -> [CycleTrendPoint] {
+        let safeCount = max(1, count)
+        return (-(safeCount - 1)...0).map { offset in
+            let ym = DateKeyHelper.shiftYearMonth(year: anchorYear, month: anchorMonth, delta: offset)
+            let cycle = DateKeyHelper.cycleRange(anchorYear: ym.year, anchorMonth: ym.month, cycleStartDay: settings.cycleStartDay)
+            let sum = summarize(entries: entries, cycle: cycle, settings: settings, cycleSnapshots: cycleSnapshots)
+            return CycleTrendPoint(
+                cycleKey: cycle.cycleKey,
+                anchorYear: ym.year,
+                anchorMonth: ym.month,
+                shortLabel: "\(ym.month)月",
+                totalMinutes: sum.totalOvertimeMinutes,
+                overtimePay: sum.overtimePay,
+                recordedDays: sum.recordedDaysCount
+            )
+        }
+    }
+
+    /// 汇总指定年份（1~12个锚定考勤月）的全年工时与加班费数据
+    public static func summarizeYear(
+        entries: [String: DailyEntry],
+        year: Int,
+        settings: AppSettings,
+        cycleSnapshots: [String: CycleRateSnapshot] = [:]
+    ) -> YearSummary {
+        var totalMin = 0
+        var weekdayMin = 0
+        var weekendMin = 0
+        var holidayMin = 0
+        var recordedDays = 0
+        var totalPay = 0.0
+        var activeMonths = 0
+
+        for month in 1...12 {
+            let cycle = DateKeyHelper.cycleRange(anchorYear: year, anchorMonth: month, cycleStartDay: settings.cycleStartDay)
+            let sum = summarize(entries: entries, cycle: cycle, settings: settings, cycleSnapshots: cycleSnapshots)
+            if sum.totalOvertimeMinutes > 0 || sum.recordedDaysCount > 0 {
+                activeMonths += 1
+            }
+            totalMin += sum.totalOvertimeMinutes
+            weekdayMin += sum.weekdayMinutes
+            weekendMin += sum.weekendMinutes
+            holidayMin += sum.holidayMinutes
+            recordedDays += sum.recordedDaysCount
+            totalPay += sum.overtimePay
+        }
+
+        return YearSummary(
+            year: year,
+            totalMinutes: totalMin,
+            weekdayMinutes: weekdayMin,
+            weekendMinutes: weekendMin,
+            holidayMinutes: holidayMin,
+            recordedDaysCount: recordedDays,
+            totalOvertimePay: round2(totalPay),
+            activeMonthsCount: activeMonths
         )
     }
 
@@ -388,21 +503,25 @@ public enum OvertimeCalculator {
     public static func exportCSV(
         entries: [String: DailyEntry],
         cycle: PayCycleRange,
-        settings: AppSettings
+        settings globalSettings: AppSettings,
+        cycleSnapshots: [String: CycleRateSnapshot] = [:]
     ) -> String {
+        let resolved = effectiveSettings(for: cycle, globalSettings: globalSettings, cycleSnapshots: cycleSnapshots)
+        let settings = resolved.settings
+        let summary = summarize(entries: entries, cycle: cycle, settings: globalSettings, cycleSnapshots: cycleSnapshots)
+
         let headers = [
-            "日期", "星期", "班次/状态", "工时(小时)", "加班类型", "倍率",
+            "日期", "星期", "节假日/补班", "班次/状态", "工时(小时)", "加班类型", "倍率",
             "当日收入/加班费(元)", "使用调休(小时)", "补贴(元)", "扣款(元)", "起止时间", "备注"
         ]
 
-        let sorted = entries.values
-            .filter { $0.dateKey >= cycle.startKey && $0.dateKey <= cycle.endKey && !$0.isEffectivelyEmpty }
-            .sorted { $0.dateKey < $1.dateKey }
+        let sorted = recordedEntries(in: cycle, entries: entries)
 
         var lines: [String] = [headers.map(sanitizeCsvCell).joined(separator: ",")]
         for entry in sorted {
             let dateObj = DateKeyHelper.date(fromKey: entry.dateKey)
             let weekdayLabel = dateObj.map { DateKeyHelper.weekdayChineseLabel(for: $0) } ?? ""
+            let holidayTag = HolidayCalendar.info(forDateKey: entry.dateKey)?.name ?? ""
             let hoursStr = String(format: "%.2f", Double(entry.overtimeMinutes) / 60.0)
             let compUsedStr = String(format: "%.2f", Double(entry.compOffUsedMinutes) / 60.0)
             let mult = settings.multiplier(for: entry.rateType)
@@ -416,6 +535,7 @@ public enum OvertimeCalculator {
             let row = [
                 entry.dateKey,
                 weekdayLabel,
+                holidayTag,
                 entry.shiftTag.label,
                 hoursStr,
                 entry.rateType.label,
@@ -429,6 +549,40 @@ public enum OvertimeCalculator {
             ]
             lines.append(row.map(sanitizeCsvCell).joined(separator: ","))
         }
+
+        // 底部汇总对账行（清晰标明考勤起止日期、总工时、分类时长与费率口径）
+        lines.append(Array(repeating: "\"\"", count: headers.count).joined(separator: ","))
+        let rateBasis = resolved.isLocked ? "当期锁定快照(底薪¥\(formatMoney(settings.baseSalary)))" : "当前设置估算(底薪¥\(formatMoney(settings.baseSalary)))"
+        let totalHoursStr = String(format: "%.2f", Double(summary.totalOvertimeMinutes) / 60.0)
+        let splitDesc = "平时\(formatHours(summary.weekdayMinutes))h / 周末\(formatHours(summary.weekendMinutes))h / 节日\(formatHours(summary.holidayMinutes))h"
+        let compUsedTotalStr = String(format: "%.2f", Double(summary.cycleCompOffUsedMinutes) / 60.0)
+        let summaryNote: String
+        switch settings.mode {
+        case .standard:
+            summaryNote = "预计到手 ¥\(String(format: "%.2f", summary.estimatedTotalPay))（\(rateBasis)）"
+        case .hourly:
+            summaryNote = "周期总收入 ¥\(String(format: "%.2f", summary.estimatedTotalPay))（小时工）"
+        case .compOff:
+            let remainDays = Double(summary.allTimeRemainingCompOffMinutes) / (settings.hoursPerWorkday * 60.0)
+            summaryNote = String(format: "累计剩余可调休 %.2f 天", remainDays)
+        }
+
+        let summaryRow = [
+            "周期合计",
+            "\(cycle.startKey)至\(cycle.endKey)",
+            "共\(summary.recordedDaysCount)天",
+            settings.mode.shortTitle,
+            totalHoursStr,
+            splitDesc,
+            "",
+            String(format: "%.2f", summary.overtimePay),
+            compUsedTotalStr,
+            String(format: "%.2f", summary.dailyAllowanceTotal),
+            String(format: "%.2f", summary.dailyDeductionTotal),
+            "",
+            summaryNote
+        ]
+        lines.append(summaryRow.map(sanitizeCsvCell).joined(separator: ","))
 
         // UTF-8 BOM 确保 macOS Numbers / Excel 打开中文无乱码
         return "\u{FEFF}" + lines.joined(separator: "\r\n")

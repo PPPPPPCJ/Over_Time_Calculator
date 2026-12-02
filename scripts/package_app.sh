@@ -22,7 +22,11 @@ done
 cd "$PROJECT_DIR"
 
 echo "==> 1. 运行自动化测试门禁..."
-swift run OvertimeCoreTestsRunner
+SWIFT_RUN="swift"
+if ! xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1; then
+    export DEVELOPER_DIR="/Library/Developer/CommandLineTools"
+fi
+$SWIFT_RUN run OvertimeCoreTestsRunner
 
 echo "==> 2. 编译 Release 原生二进制..."
 swift build -c release --product "$APP_NAME"
@@ -164,9 +168,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.2.0</string>
+    <string>1.4.0</string>
     <key>CFBundleVersion</key>
-    <string>4</string>
+    <string>6</string>
     <key>LSHasLocalizedDisplayName</key>
     <true/>
     <key>LSMinimumSystemVersion</key>
@@ -196,12 +200,13 @@ fi
 
 if [ "$ENABLE_LOGIN" = true ]; then
     PLIST_PATH="$HOME/Library/LaunchAgents/com.personal.overtimebar.plist"
+    TMP_PLIST="$PROJECT_DIR/build/com.personal.overtimebar.plist.tmp"
     EXEC_PATH="$BUNDLE_DIR/Contents/MacOS/$APP_NAME"
     if [ -x "$INSTALL_DIR/Contents/MacOS/$APP_NAME" ]; then
         EXEC_PATH="$INSTALL_DIR/Contents/MacOS/$APP_NAME"
     fi
     mkdir -p "$HOME/Library/LaunchAgents"
-    cat > "$PLIST_PATH" <<EOF
+    cat > "$TMP_PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -222,5 +227,11 @@ if [ "$ENABLE_LOGIN" = true ]; then
 </dict>
 </plist>
 EOF
-    echo "==> 已配置开机静默自启：${PLIST_PATH}"
+    if [ -f "$PLIST_PATH" ] && cmp -s "$TMP_PLIST" "$PLIST_PATH"; then
+        rm -f "$TMP_PLIST"
+        echo "==> 开机静默自启配置未变更，保持原状（避免重复系统后台通知）"
+    else
+        mv "$TMP_PLIST" "$PLIST_PATH"
+        echo "==> 已配置开机静默自启：${PLIST_PATH}"
+    fi
 fi

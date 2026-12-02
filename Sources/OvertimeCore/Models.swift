@@ -201,6 +201,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var desktopWidgetOpacity: Double        // 0.0（纯透明）~ 1.0（浓毛玻璃），默认 0.32 清透玻璃
     public var desktopWidgetX: Double?             // 记住上次桌面 X 坐标
     public var desktopWidgetY: Double?             // 记住上次桌面 Y 坐标
+    public var autoAdvanceAfterQuickSelect: Bool   // 点选快捷工时后自动跳到下一天（连录模式）
 
     public static let `default` = AppSettings(
         mode: .standard,
@@ -226,7 +227,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         desktopWidgetLocked: false,
         desktopWidgetOpacity: 0.32,
         desktopWidgetX: nil,
-        desktopWidgetY: nil
+        desktopWidgetY: nil,
+        autoAdvanceAfterQuickSelect: false
     )
 
     public init(
@@ -253,7 +255,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         desktopWidgetLocked: Bool = false,
         desktopWidgetOpacity: Double = 0.32,
         desktopWidgetX: Double? = nil,
-        desktopWidgetY: Double? = nil
+        desktopWidgetY: Double? = nil,
+        autoAdvanceAfterQuickSelect: Bool = false
     ) {
         self.mode = mode
         self.cycleStartDay = min(28, max(1, cycleStartDay))
@@ -279,9 +282,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.desktopWidgetOpacity = min(1.0, max(0.0, desktopWidgetOpacity))
         self.desktopWidgetX = desktopWidgetX
         self.desktopWidgetY = desktopWidgetY
+        self.autoAdvanceAfterQuickSelect = autoAdvanceAfterQuickSelect
     }
 
-    /// 兼容旧版 v1.0 / v1.1 JSON 存档（缺失新增小组件字段时自动采用默认值）
+    /// 兼容旧版 v1.0 / v1.1 / v1.3 JSON 存档（缺失新增字段时自动采用默认值）
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = AppSettings.default
@@ -309,7 +313,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
             desktopWidgetLocked: try c.decodeIfPresent(Bool.self, forKey: .desktopWidgetLocked) ?? d.desktopWidgetLocked,
             desktopWidgetOpacity: try c.decodeIfPresent(Double.self, forKey: .desktopWidgetOpacity) ?? d.desktopWidgetOpacity,
             desktopWidgetX: try c.decodeIfPresent(Double.self, forKey: .desktopWidgetX),
-            desktopWidgetY: try c.decodeIfPresent(Double.self, forKey: .desktopWidgetY)
+            desktopWidgetY: try c.decodeIfPresent(Double.self, forKey: .desktopWidgetY),
+            autoAdvanceAfterQuickSelect: try c.decodeIfPresent(Bool.self, forKey: .autoAdvanceAfterQuickSelect) ?? d.autoAdvanceAfterQuickSelect
         )
     }
 
@@ -336,6 +341,117 @@ public struct AppSettings: Codable, Equatable, Sendable {
             return 0
         }
     }
+
+    /// 跨端同步设置时，保留当前 Mac 的桌面小组件外观与菜单栏布局，仅同步共享的记账/算薪/日历配置
+    public func mergingSharedFields(from remote: AppSettings) -> AppSettings {
+        var copy = remote
+        copy.showHoursInMenuBar = self.showHoursInMenuBar
+        copy.showDesktopWidget = self.showDesktopWidget
+        copy.desktopWidgetSize = self.desktopWidgetSize
+        copy.desktopWidgetAlwaysOnTop = self.desktopWidgetAlwaysOnTop
+        copy.desktopWidgetLocked = self.desktopWidgetLocked
+        copy.desktopWidgetOpacity = self.desktopWidgetOpacity
+        copy.desktopWidgetX = self.desktopWidgetX
+        copy.desktopWidgetY = self.desktopWidgetY
+        copy.autoAdvanceAfterQuickSelect = self.autoAdvanceAfterQuickSelect
+        return copy
+    }
+
+    /// 判断共享记账/薪资/周期/倍率设置是否已偏离出厂默认值（忽略仅限 Mac 本机的小组件外观字段）
+    public var hasCustomSharedSettings: Bool {
+        AppSettings.default.mergingSharedFields(from: self) != AppSettings.default
+    }
+
+    public func toRateSnapshot(lockedAt: Date = Date()) -> CycleRateSnapshot {
+        CycleRateSnapshot(
+            mode: mode,
+            baseSalary: baseSalary,
+            useCustomHourlyRate: useCustomHourlyRate,
+            customHourlyRate: customHourlyRate,
+            weekdayMultiplier: weekdayMultiplier,
+            weekendMultiplier: weekendMultiplier,
+            holidayMultiplier: holidayMultiplier,
+            hourlyModeUsesMultipliers: hourlyModeUsesMultipliers,
+            hoursPerWorkday: hoursPerWorkday,
+            fixedMonthlyAllowance: fixedMonthlyAllowance,
+            fixedMonthlyDeduction: fixedMonthlyDeduction,
+            lockedAt: lockedAt
+        )
+    }
+
+    public func applyingRateSnapshot(_ snap: CycleRateSnapshot) -> AppSettings {
+        var copy = self
+        copy.mode = snap.mode
+        copy.baseSalary = snap.baseSalary
+        copy.useCustomHourlyRate = snap.useCustomHourlyRate
+        copy.customHourlyRate = snap.customHourlyRate
+        copy.weekdayMultiplier = snap.weekdayMultiplier
+        copy.weekendMultiplier = snap.weekendMultiplier
+        copy.holidayMultiplier = snap.holidayMultiplier
+        copy.hourlyModeUsesMultipliers = snap.hourlyModeUsesMultipliers
+        copy.hoursPerWorkday = snap.hoursPerWorkday
+        copy.fixedMonthlyAllowance = snap.fixedMonthlyAllowance
+        copy.fixedMonthlyDeduction = snap.fixedMonthlyDeduction
+        return copy
+    }
+
+    public func hasSameRateParameters(as other: AppSettings) -> Bool {
+        mode == other.mode
+            && abs(baseSalary - other.baseSalary) < 0.001
+            && useCustomHourlyRate == other.useCustomHourlyRate
+            && abs(customHourlyRate - other.customHourlyRate) < 0.001
+            && abs(weekdayMultiplier - other.weekdayMultiplier) < 0.001
+            && abs(weekendMultiplier - other.weekendMultiplier) < 0.001
+            && abs(holidayMultiplier - other.holidayMultiplier) < 0.001
+            && hourlyModeUsesMultipliers == other.hourlyModeUsesMultipliers
+            && abs(hoursPerWorkday - other.hoursPerWorkday) < 0.001
+            && abs(fixedMonthlyAllowance - other.fixedMonthlyAllowance) < 0.001
+            && abs(fixedMonthlyDeduction - other.fixedMonthlyDeduction) < 0.001
+    }
+}
+
+/// 历史考勤周期薪资与倍率快照（涨薪/改设置时自动锁定历史月份口径，防止篡改旧账单）
+public struct CycleRateSnapshot: Codable, Equatable, Sendable {
+    public var mode: AccountingMode
+    public var baseSalary: Double
+    public var useCustomHourlyRate: Bool
+    public var customHourlyRate: Double
+    public var weekdayMultiplier: Double
+    public var weekendMultiplier: Double
+    public var holidayMultiplier: Double
+    public var hourlyModeUsesMultipliers: Bool
+    public var hoursPerWorkday: Double
+    public var fixedMonthlyAllowance: Double
+    public var fixedMonthlyDeduction: Double
+    public var lockedAt: Date
+
+    public init(
+        mode: AccountingMode,
+        baseSalary: Double,
+        useCustomHourlyRate: Bool,
+        customHourlyRate: Double,
+        weekdayMultiplier: Double,
+        weekendMultiplier: Double,
+        holidayMultiplier: Double,
+        hourlyModeUsesMultipliers: Bool,
+        hoursPerWorkday: Double,
+        fixedMonthlyAllowance: Double,
+        fixedMonthlyDeduction: Double,
+        lockedAt: Date = Date()
+    ) {
+        self.mode = mode
+        self.baseSalary = baseSalary
+        self.useCustomHourlyRate = useCustomHourlyRate
+        self.customHourlyRate = customHourlyRate
+        self.weekdayMultiplier = weekdayMultiplier
+        self.weekendMultiplier = weekendMultiplier
+        self.holidayMultiplier = holidayMultiplier
+        self.hourlyModeUsesMultipliers = hourlyModeUsesMultipliers
+        self.hoursPerWorkday = hoursPerWorkday
+        self.fixedMonthlyAllowance = fixedMonthlyAllowance
+        self.fixedMonthlyDeduction = fixedMonthlyDeduction
+        self.lockedAt = lockedAt
+    }
 }
 
 public struct ActiveTimer: Codable, Equatable, Sendable {
@@ -358,21 +474,47 @@ public struct StoreSnapshot: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     public var exportedAt: Date
     public var settings: AppSettings
-    public var entries: [String: DailyEntry]   // dateKey -> DailyEntry
+    public var settingsUpdatedAt: Date
+    public var entries: [String: DailyEntry]                     // dateKey -> DailyEntry
+    public var deletedEntryDates: [String: Date]                 // dateKey -> 删除墓碑时间戳
+    public var cycleRateSnapshots: [String: CycleRateSnapshot]   // "YYYY-MM" -> 历史考勤周期锁定费率快照
     public var activeTimer: ActiveTimer?
+    public var activeTimerUpdatedAt: Date
 
     public init(
         schemaVersion: Int = StoreSnapshot.currentSchemaVersion,
         exportedAt: Date = Date(),
         settings: AppSettings = .default,
+        settingsUpdatedAt: Date = .distantPast,
         entries: [String: DailyEntry] = [:],
-        activeTimer: ActiveTimer? = nil
+        deletedEntryDates: [String: Date] = [:],
+        cycleRateSnapshots: [String: CycleRateSnapshot] = [:],
+        activeTimer: ActiveTimer? = nil,
+        activeTimerUpdatedAt: Date = .distantPast
     ) {
         self.schemaVersion = schemaVersion
         self.exportedAt = exportedAt
         self.settings = settings
+        self.settingsUpdatedAt = settingsUpdatedAt
         self.entries = entries
+        self.deletedEntryDates = deletedEntryDates
+        self.cycleRateSnapshots = cycleRateSnapshots
         self.activeTimer = activeTimer
+        self.activeTimerUpdatedAt = activeTimerUpdatedAt
+    }
+
+    /// 向后兼容 v1.0 ~ v1.3 旧版 store.json
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? StoreSnapshot.currentSchemaVersion
+        self.exportedAt = try c.decodeIfPresent(Date.self, forKey: .exportedAt) ?? Date()
+        self.settings = try c.decodeIfPresent(AppSettings.self, forKey: .settings) ?? .default
+        self.settingsUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .settingsUpdatedAt) ?? .distantPast
+        self.entries = try c.decodeIfPresent([String: DailyEntry].self, forKey: .entries) ?? [:]
+        self.deletedEntryDates = try c.decodeIfPresent([String: Date].self, forKey: .deletedEntryDates) ?? [:]
+        self.cycleRateSnapshots = try c.decodeIfPresent([String: CycleRateSnapshot].self, forKey: .cycleRateSnapshots) ?? [:]
+        self.activeTimer = try c.decodeIfPresent(ActiveTimer.self, forKey: .activeTimer)
+        self.activeTimerUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .activeTimerUpdatedAt) ?? .distantPast
     }
 }
 
@@ -384,6 +526,14 @@ public struct PayCycleRange: Equatable, Sendable {
     public let startKey: String
     public let endKey: String
     public let isNaturalMonth: Bool
+
+    public var cycleKey: String {
+        String(format: "%04d-%02d", anchorYear, anchorMonth)
+    }
+
+    public var shortSpanText: String {
+        "\(startKey.dropFirst(5)) ~ \(endKey.dropFirst(5))"
+    }
 
     public var title: String {
         "\(anchorYear)年\(anchorMonth)月"
@@ -415,8 +565,97 @@ public struct CycleSummary: Equatable, Sendable {
     public let allTimeRemainingCompOffMinutes: Int
     public let healthUsageRatio: Double
     public let healthLevel: HealthLevel
+    public let isRateLocked: Bool
+    public let effectiveBaseSalary: Double
+
+    public init(
+        cycle: PayCycleRange,
+        totalOvertimeMinutes: Int,
+        weekdayMinutes: Int,
+        weekendMinutes: Int,
+        holidayMinutes: Int,
+        recordedDaysCount: Int,
+        leaveDaysCount: Int,
+        weightedHours: Double,
+        overtimePay: Double,
+        dailyAllowanceTotal: Double,
+        dailyDeductionTotal: Double,
+        estimatedTotalPay: Double,
+        cycleCompOffEarnedMinutes: Int,
+        cycleCompOffUsedMinutes: Int,
+        allTimeRemainingCompOffMinutes: Int,
+        healthUsageRatio: Double,
+        healthLevel: HealthLevel,
+        isRateLocked: Bool = false,
+        effectiveBaseSalary: Double = 0
+    ) {
+        self.cycle = cycle
+        self.totalOvertimeMinutes = totalOvertimeMinutes
+        self.weekdayMinutes = weekdayMinutes
+        self.weekendMinutes = weekendMinutes
+        self.holidayMinutes = holidayMinutes
+        self.recordedDaysCount = recordedDaysCount
+        self.leaveDaysCount = leaveDaysCount
+        self.weightedHours = weightedHours
+        self.overtimePay = overtimePay
+        self.dailyAllowanceTotal = dailyAllowanceTotal
+        self.dailyDeductionTotal = dailyDeductionTotal
+        self.estimatedTotalPay = estimatedTotalPay
+        self.cycleCompOffEarnedMinutes = cycleCompOffEarnedMinutes
+        self.cycleCompOffUsedMinutes = cycleCompOffUsedMinutes
+        self.allTimeRemainingCompOffMinutes = allTimeRemainingCompOffMinutes
+        self.healthUsageRatio = healthUsageRatio
+        self.healthLevel = healthLevel
+        self.isRateLocked = isRateLocked
+        self.effectiveBaseSalary = effectiveBaseSalary
+    }
 
     public var totalOvertimeHours: Double {
         OvertimeCalculator.round2(Double(totalOvertimeMinutes) / 60.0)
+    }
+}
+
+public struct CycleTrendPoint: Equatable, Sendable, Identifiable {
+    public var id: String { cycleKey }
+    public let cycleKey: String
+    public let anchorYear: Int
+    public let anchorMonth: Int
+    public let shortLabel: String
+    public let totalMinutes: Int
+    public let overtimePay: Double
+    public let recordedDays: Int
+
+    public init(
+        cycleKey: String,
+        anchorYear: Int,
+        anchorMonth: Int,
+        shortLabel: String,
+        totalMinutes: Int,
+        overtimePay: Double,
+        recordedDays: Int
+    ) {
+        self.cycleKey = cycleKey
+        self.anchorYear = anchorYear
+        self.anchorMonth = anchorMonth
+        self.shortLabel = shortLabel
+        self.totalMinutes = totalMinutes
+        self.overtimePay = overtimePay
+        self.recordedDays = recordedDays
+    }
+}
+
+public struct YearSummary: Equatable, Sendable {
+    public let year: Int
+    public let totalMinutes: Int
+    public let weekdayMinutes: Int
+    public let weekendMinutes: Int
+    public let holidayMinutes: Int
+    public let recordedDaysCount: Int
+    public let totalOvertimePay: Double
+    public let activeMonthsCount: Int
+
+    public var averageMonthlyHours: Double {
+        guard activeMonthsCount > 0 else { return 0 }
+        return OvertimeCalculator.round2(Double(totalMinutes) / 60.0 / Double(activeMonthsCount))
     }
 }

@@ -189,6 +189,8 @@ struct SettingsPanelView: View {
 
     @State private var draft: AppSettings = .default
     @State private var presetsText: String = ""
+    @State private var syncDraft: GitHubSyncConfig = .default
+    @State private var showQRPairingSheet: Bool = false
 
     var body: some View {
         ScrollView {
@@ -331,7 +333,97 @@ struct SettingsPanelView: View {
                     }
                 }
 
-                // 5. 启动与后台常驻
+                // 5. iPhone 跨端云同步（私有 GitHub 仓库）
+                settingsSection("Mac ⇄ iPhone 云同步（私有 GitHub 仓库）") {
+                    Toggle("启用私有 GitHub 自动双向同步", isOn: $syncDraft.enabled)
+                        .font(.system(size: 12, weight: .semibold))
+
+                    if syncDraft.enabled {
+                        Toggle("每次记账自动同步，并每 5 分钟后台拉取 iPhone 更新", isOn: $syncDraft.autoSync)
+                            .font(.system(size: 11.5))
+
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("GitHub 用户名").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                                TextField("如 PPPPPPCJ", text: $syncDraft.owner)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 12, design: .monospaced))
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("私有数据仓库名").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                                TextField("Over_Time_Calculator_Data", text: $syncDraft.repo)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 12, design: .monospaced))
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text("访问令牌（仅授权该私有仓库 Contents 读写）")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("去 GitHub 生成专用 Token") {
+                                    if let url = URL(string: "https://github.com/settings/personal-access-tokens/new") {
+                                        NSWorkspace.shared.open(url)
+                                    }
+                                }
+                                .buttonStyle(.link)
+                                .font(.system(size: 10.5))
+                            }
+                            SecureField("粘贴 github_pat_... 或 ghp_...", text: $syncDraft.token)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12, design: .monospaced))
+                        }
+
+                        HStack(spacing: 6) {
+                            Button(vm.isSyncing ? "同步中..." : "保存并立即同步") {
+                                vm.saveSyncConfig(syncDraft, syncImmediately: true)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(vm.isSyncing)
+
+                            Button("测试连接") {
+                                vm.testSyncConnection(config: syncDraft)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(vm.isSyncing)
+
+                            Button("iPhone 扫码配对") {
+                                vm.saveSyncConfig(syncDraft, syncImmediately: false)
+                                showQRPairingSheet = true
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(!syncDraft.isConfigured)
+                        }
+
+                        if let err = vm.lastSyncError {
+                            Text(err)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else if let last = vm.syncConfig.lastSyncedAt {
+                            Text("上次同步：\(last.formatted(date: .abbreviated, time: .standard)) · \(vm.lastSyncMessage ?? "已同步")")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.green)
+                        } else {
+                            Text("安全保护：程序会强制检查目标仓库必须是 Private（私有），防止个人记录泄露。")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Button("保存关闭状态") {
+                            vm.saveSyncConfig(syncDraft, syncImmediately: false)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+
+                // 6. 启动与后台常驻
                 settingsSection("启动方式与后台常驻") {
                     Toggle(
                         "开机自动启动（登录 Mac 后静默显示桌面小组件与菜单栏）",
@@ -382,7 +474,7 @@ struct SettingsPanelView: View {
                 // 5. 数据备份与导出
                 settingsSection("本地数据与导出（纯本地存储 · 零广告）") {
                     HStack(spacing: 8) {
-                        Button("导出本周期 CSV") { vm.exportCSV() }
+                        Button("导出 CSV (\(vm.currentCycle.shortSpanText))") { vm.exportCSV() }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                         Button("备份 JSON") { vm.exportBackupJSON() }
@@ -411,12 +503,22 @@ struct SettingsPanelView: View {
         }
         .onAppear {
             draft = vm.settings
+            syncDraft = vm.syncConfig
             presetsText = draft.quickHourPresets
                 .map { OvertimeCalculator.formatHours(Int(($0 * 60).rounded())) }
                 .joined(separator: ",")
         }
         .onChange(of: vm.settings) { _, updated in
             draft = updated
+            presetsText = updated.quickHourPresets
+                .map { OvertimeCalculator.formatHours(Int(($0 * 60).rounded())) }
+                .joined(separator: ",")
+        }
+        .onChange(of: vm.syncConfig) { _, updated in
+            syncDraft = updated
+        }
+        .sheet(isPresented: $showQRPairingSheet) {
+            SyncQRPairingSheet(config: vm.syncConfig)
         }
     }
 

@@ -4,7 +4,8 @@ import PackageDescription
 let package = Package(
     name: "OvertimeBar",
     platforms: [
-        .macOS(.v14)
+        .macOS(.v14),
+        .iOS(.v17)
     ],
     products: [
         .library(name: "OvertimeCore", targets: ["OvertimeCore"]),

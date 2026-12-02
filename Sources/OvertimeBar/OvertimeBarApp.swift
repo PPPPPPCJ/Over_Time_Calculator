@@ -64,9 +64,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let mainWindowController = MainWindowController()
     private var forceTerminateRequested = false
     private var isSystemPoweringOff = false
+    private var keyMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupStandardMenus()
+        setupCalendarKeyboardShortcuts()
 
         NSWorkspace.shared.notificationCenter.addObserver(
             self,
@@ -267,6 +269,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mainMenu.addItem(windowMenuItem)
 
         NSApplication.shared.mainMenu = mainMenu
+    }
+
+    /// 日历页键盘秒录监听（仅在未聚焦文本输入框且无 Command/Option/Control 修饰键时生效）
+    private func setupCalendarKeyboardShortcuts() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let mods = event.modifierFlags.intersection([.command, .option, .control])
+            guard mods.isEmpty else { return event }
+            if NSApplication.shared.keyWindow?.firstResponder is NSTextView {
+                return event
+            }
+            let vm = AppViewModel.shared
+            guard vm.activeTab == .calendar else { return event }
+
+            switch event.keyCode {
+            case 123: // ←
+                vm.moveSelectedDate(byDays: -1)
+                return nil
+            case 124: // →
+                vm.moveSelectedDate(byDays: 1)
+                return nil
+            case 126: // ↑
+                vm.moveSelectedDate(byDays: -7)
+                return nil
+            case 125: // ↓
+                vm.moveSelectedDate(byDays: 7)
+                return nil
+            case 51, 117: // Delete / Forward Delete
+                vm.setQuickHours(0)
+                return nil
+            default:
+                break
+            }
+
+            if let chars = event.charactersIgnoringModifiers, chars.count == 1 {
+                switch chars {
+                case "0":
+                    vm.setQuickHours(0)
+                    return nil
+                case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+                    if let h = Double(chars) {
+                        vm.setQuickHours(h)
+                        return nil
+                    }
+                case "+", "=":
+                    vm.adjustMinutes(by: 30)
+                    return nil
+                case "-":
+                    vm.adjustMinutes(by: -30)
+                    return nil
+                default:
+                    break
+                }
+            }
+            return event
+        }
     }
 }
 

@@ -16,6 +16,8 @@ struct RootPopoverView: View {
                     switch vm.activeTab {
                     case .calendar:
                         CalendarDashboardView(vm: vm)
+                    case .stats:
+                        StatsDashboardView(vm: vm)
                     case .batch:
                         BatchEntryView(vm: vm)
                     case .settings:
@@ -37,6 +39,7 @@ struct RootPopoverView: View {
                     )
                     .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
                     .padding(.bottom, 12)
+                    .allowsHitTesting(false)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -53,6 +56,7 @@ struct RootPopoverView: View {
         .onAppear {
             vm.ensureDesktopWidgetAttached()
             vm.refreshLaunchAtLoginStatus()
+            vm.syncIfStale(minIntervalSeconds: 30)
             if !isStandaloneWindow {
                 NSApplication.shared.activate()
             }
@@ -109,7 +113,22 @@ struct RootPopoverView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 146)
+            .frame(width: 178)
+
+            if vm.syncConfig.enabled && vm.syncConfig.isConfigured {
+                Button {
+                    Task { await vm.syncNow(silent: false) }
+                } label: {
+                    Image(systemName: vm.isSyncing
+                          ? "arrow.triangle.2.circlepath"
+                          : (vm.lastSyncError != nil ? "exclamationmark.icloud" : "checkmark.icloud"))
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(vm.lastSyncError != nil ? Color.orange : Color.blue)
+                }
+                .buttonStyle(.borderless)
+                .disabled(vm.isSyncing)
+                .help(vm.isSyncing ? "正在与私有云同步..." : "立即与 iPhone 双向同步")
+            }
 
             Button {
                 vm.updateDesktopWidgetPreferences(visible: !vm.settings.showDesktopWidget)
@@ -159,9 +178,26 @@ struct CalendarDashboardView: View {
 
     private var summaryBanner: some View {
         let s = vm.cycleSummary
-        let cfg = vm.settings
+        let cfg = vm.effectiveCycleSettings
 
         return VStack(spacing: 8) {
+            if vm.isCurrentCycleRateLocked {
+                HStack(spacing: 6) {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.teal)
+                    Text("已锁定当期历史费率（底薪 ¥\(OvertimeCalculator.formatMoney(cfg.baseSalary))）")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.teal)
+                    Spacer()
+                    Button("按新费率重算") {
+                        vm.unlockCurrentCycleRate()
+                    }
+                    .buttonStyle(.link)
+                    .font(.system(size: 10.5))
+                }
+            }
+
             HStack(alignment: .firstTextBaseline) {
                 switch cfg.mode {
                 case .standard:
@@ -367,18 +403,20 @@ struct CalendarDashboardView: View {
                     if let date = dateOpt {
                         let key = DateKeyHelper.dateKey(from: date)
                         let entry = vm.entries[key]
-                        CalendarDayCell(
-                            date: date,
-                            dateKey: key,
-                            entry: entry,
-                            settings: vm.settings,
-                            isToday: key == vm.todayKey,
-                            isSelected: key == vm.selectedDateKey,
-                            showMonthPrefix: !vm.currentCycle.isNaturalMonth && DateKeyHelper.gregorian.component(.day, from: date) == 1
-                        )
-                        .onTapGesture {
+                        Button {
                             vm.selectDate(date)
+                        } label: {
+                            CalendarDayCell(
+                                date: date,
+                                dateKey: key,
+                                entry: entry,
+                                settings: vm.effectiveCycleSettings,
+                                isToday: key == vm.todayKey,
+                                isSelected: key == vm.selectedDateKey,
+                                showMonthPrefix: !vm.currentCycle.isNaturalMonth && DateKeyHelper.gregorian.component(.day, from: date) == 1
+                            )
                         }
+                        .buttonStyle(.plain)
                     } else {
                         Color.clear
                             .frame(height: 50)
@@ -410,14 +448,20 @@ struct CalendarDayCell: View {
     var body: some View {
         let dayNum = DateKeyHelper.gregorian.component(.day, from: date)
         let monthNum = DateKeyHelper.gregorian.component(.month, from: date)
-        let isWeekend = DateKeyHelper.defaultRateType(for: date) == .weekend
+        let special = HolidayCalendar.info(forDateKey: dateKey)
+        let isRestHighlight: Bool = {
+            if let special {
+                return special.kind != .makeupWorkday
+            }
+            return DateKeyHelper.isNaturalWeekend(date)
+        }()
 
         VStack(spacing: 2) {
             HStack(spacing: 2) {
                 Text(showMonthPrefix ? "\(monthNum)/1" : "\(dayNum)")
                     .font(.system(size: 11, weight: isToday || isSelected ? .bold : .medium))
                     .foregroundStyle(
-                        isToday ? .white : (isWeekend ? Color.orange : Color.primary)
+                        isToday ? .white : (isRestHighlight ? Color.orange : Color.primary)
                     )
                     .padding(.horizontal, isToday ? 5 : 0)
                     .padding(.vertical, isToday ? 1 : 0)
@@ -433,6 +477,11 @@ struct CalendarDayCell: View {
                         .padding(.horizontal, 3.5)
                         .padding(.vertical, 0.5)
                         .background(RoundedRectangle(cornerRadius: 3).fill(shiftColor(entry!.shiftTag)))
+                } else if let special {
+                    Text(special.shortBadge)
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(specialBadgeColor(special.kind))
+                        .lineLimit(1)
                 }
             }
 
@@ -512,6 +561,14 @@ struct CalendarDayCell: View {
         case .rest: return .gray
         }
     }
+
+    private func specialBadgeColor(_ kind: SpecialDayKind) -> Color {
+        switch kind {
+        case .statutoryHoliday: return .red
+        case .holidayRest: return .orange
+        case .makeupWorkday: return .indigo
+        }
+    }
 }
 
 // MARK: - 3-Second Quick Day Editor
@@ -534,21 +591,25 @@ struct QuickDayEditorView: View {
 
     var body: some View {
         let entry = vm.selectedEntry
+        let eff = vm.effectiveCycleSettings
         let dateObj = DateKeyHelper.date(fromKey: vm.selectedDateKey) ?? Date()
-        let dayHeader = "\(vm.selectedDateKey.dropFirst(5)) \(DateKeyHelper.weekdayChineseLabel(for: dateObj))"
+        let special = HolidayCalendar.info(forDateKey: vm.selectedDateKey)
+        let specialSuffix = special.map { " · \($0.name)" } ?? ""
+        let dayHeader = "\(vm.selectedDateKey.dropFirst(5)) \(DateKeyHelper.weekdayChineseLabel(for: dateObj))\(specialSuffix)"
 
         VStack(alignment: .leading, spacing: 9) {
             // 标题 + 倍率类型 + 清除
             HStack(spacing: 6) {
                 Text(dayHeader)
-                    .font(.system(size: 13.5, weight: .bold))
+                    .font(.system(size: 13, weight: .bold))
+                    .lineLimit(1)
 
                 Picker("", selection: Binding(
                     get: { entry.rateType },
                     set: { vm.setRateType($0) }
                 )) {
                     ForEach(OvertimeRateType.allCases) { rt in
-                        Text("\(rt.shortLabel)\(String(format: "%.1fx", vm.settings.multiplier(for: rt)))").tag(rt)
+                        Text("\(rt.shortLabel)\(String(format: "%.1fx", eff.multiplier(for: rt)))").tag(rt)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -572,35 +633,57 @@ struct QuickDayEditorView: View {
             HStack(spacing: 4) {
                 ForEach(ShiftTag.allCases) { tag in
                     let active = entry.shiftTag == tag
-                    Button(tag.label) {
+                    Button {
                         vm.setShiftTag(tag)
+                    } label: {
+                        Text(tag.label)
+                            .font(.system(size: 11, weight: active ? .bold : .medium))
+                            .foregroundStyle(active ? .white : .secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(
+                                Capsule().fill(active ? Color.blue : Color.secondary.opacity(0.12))
+                            )
+                            .contentShape(Capsule())
                     }
-                    .font(.system(size: 11, weight: active ? .bold : .medium))
-                    .foregroundStyle(active ? .white : .secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3.5)
-                    .background(
-                        Capsule().fill(active ? Color.blue : Color.secondary.opacity(0.12))
-                    )
                     .buttonStyle(.plain)
                 }
             }
 
-            // 模式切换：3秒快捷点选 vs 精确起止时间
-            HStack {
-                Text(vm.settings.mode == .hourly ? "当日工时：" : "加班时长：")
+            // 模式切换：3秒快捷点选 vs 精确起止时间 + 连录自动跳下一天开关
+            HStack(spacing: 6) {
+                Text(eff.mode == .hourly ? "当日工时：" : "加班时长：")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Text("\(OvertimeCalculator.formatHours(entry.overtimeMinutes)) 小时")
                     .font(.system(size: 13, weight: .bold, design: .rounded))
                     .foregroundStyle(.blue)
-                if vm.settings.mode != .compOff && entry.overtimeMinutes > 0 {
-                    let pay = OvertimeCalculator.payForEntry(entry, settings: vm.settings)
+                if eff.mode != .compOff && entry.overtimeMinutes > 0 {
+                    let pay = OvertimeCalculator.payForEntry(entry, settings: eff)
                     Text("· ¥\(OvertimeCalculator.formatMoney(pay))")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.orange)
                 }
                 Spacer()
+
+                if inputMode == 0 {
+                    Button {
+                        vm.toggleAutoAdvance()
+                    } label: {
+                        Text(vm.settings.autoAdvanceAfterQuickSelect ? "连录✓" : "连录")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundStyle(vm.settings.autoAdvanceAfterQuickSelect ? .white : .secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(
+                                Capsule().fill(vm.settings.autoAdvanceAfterQuickSelect ? Color.teal : Color.secondary.opacity(0.14))
+                            )
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("开启后每次点选快捷工时自动跳到下一天")
+                }
+
                 Picker("", selection: $inputMode) {
                     Text("快捷选").tag(0)
                     Text("起止时间").tag(1)
@@ -608,30 +691,33 @@ struct QuickDayEditorView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .controlSize(.mini)
-                .frame(width: 112)
+                .frame(width: 108)
             }
 
             if inputMode == 0 {
-                // 3 秒大按钮网格
+                // 3 秒大按钮网格（所有尺寸/背景/contentShape 放在 Button label 内，确保整块区域均可点击）
                 LazyVGrid(columns: presetColumns, spacing: 5) {
                     ForEach(vm.settings.quickHourPresets, id: \.self) { preset in
                         let presetMin = Int((preset * 60.0).rounded())
                         let isSelected = entry.overtimeMinutes == presetMin && presetMin > 0
-                        Button("\(OvertimeCalculator.formatHours(presetMin))h") {
+                        Button {
                             vm.setQuickHours(preset)
-                        }
-                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(isSelected ? .white : .primary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7)
-                                .fill(isSelected ? Color.blue : Color(nsColor: .textBackgroundColor))
-                                .overlay(
+                        } label: {
+                            Text("\(OvertimeCalculator.formatHours(presetMin))h")
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .foregroundStyle(isSelected ? .white : .primary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                                .background(
                                     RoundedRectangle(cornerRadius: 7)
-                                        .stroke(isSelected ? Color.blue : Color.primary.opacity(0.1), lineWidth: 1)
+                                        .fill(isSelected ? Color.blue : Color(nsColor: .textBackgroundColor))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7)
+                                                .stroke(isSelected ? Color.blue : Color.primary.opacity(0.1), lineWidth: 1)
+                                        )
                                 )
-                        )
+                                .contentShape(RoundedRectangle(cornerRadius: 7))
+                        }
                         .buttonStyle(.plain)
                     }
                 }
@@ -652,6 +738,10 @@ struct QuickDayEditorView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                 }
+
+                Text("⌨ 快捷键：方向键 ←→↑↓ 切日期 · 数字 1-9 秒记整点 · +/- 调半小时 · ⌫ 清零")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.tertiary)
             } else {
                 // 精确起止时间输入（自动识别跨夜）
                 VStack(spacing: 6) {

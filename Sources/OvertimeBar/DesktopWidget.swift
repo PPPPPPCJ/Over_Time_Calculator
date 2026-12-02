@@ -498,6 +498,7 @@ struct DesktopWidgetContentView: View {
                             .strokeBorder(Color.white.opacity(filled ? 0 : 0.14), lineWidth: 0.6)
                     )
             )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
     }

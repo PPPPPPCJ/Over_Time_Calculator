@@ -187,6 +187,207 @@ do {
     expect(escaped.contains("/Users/a&amp;b/&lt;test&gt;/OvertimeBar"), "LaunchAgent 路径 XML 特殊字符正确转义")
 }
 
+print("▶ Suite 5: 跨端双向同步 LWW 合并、删除墓碑与扫码配对链接")
+do {
+    let t1 = Date(timeIntervalSince1970: 1_760_000_000)
+    let t2 = t1.addingTimeInterval(600)
+    let t3 = t2.addingTimeInterval(600)
+
+    // 1. 双端分别修改不同日期 + 同一天按更新时间戳胜出 + 删除墓碑阻止已删记录复活
+    var macSettings = AppSettings.default
+    macSettings.baseSalary = 6000
+    macSettings.desktopWidgetOpacity = 0.25
+    macSettings.desktopWidgetX = 1120
+
+    var phoneSettings = AppSettings.default
+    phoneSettings.baseSalary = 9000
+    phoneSettings.desktopWidgetOpacity = 0.85
+
+    let localSnap = StoreSnapshot(
+        settings: macSettings,
+        settingsUpdatedAt: t1,
+        entries: [
+            "2026-11-01": DailyEntry(dateKey: "2026-11-01", overtimeMinutes: 120, note: "Mac记的", updatedAt: t1),
+            "2026-11-02": DailyEntry(dateKey: "2026-11-02", overtimeMinutes: 60, note: "旧版", updatedAt: t1),
+            "2026-11-03": DailyEntry(dateKey: "2026-11-03", overtimeMinutes: 90, note: "待删", updatedAt: t1)
+        ],
+        deletedEntryDates: [:],
+        activeTimer: nil,
+        activeTimerUpdatedAt: t1
+    )
+
+    let remoteSnap = StoreSnapshot(
+        settings: phoneSettings,
+        settingsUpdatedAt: t2,
+        entries: [
+            "2026-11-02": DailyEntry(dateKey: "2026-11-02", overtimeMinutes: 180, note: "iPhone新版", updatedAt: t2),
+            "2026-11-04": DailyEntry(dateKey: "2026-11-04", overtimeMinutes: 150, note: "iPhone新增", updatedAt: t2)
+        ],
+        deletedEntryDates: [
+            "2026-11-03": t3
+        ],
+        activeTimer: ActiveTimer(startedAt: t2, rateType: .weekday, note: "手机打卡中"),
+        activeTimerUpdatedAt: t2
+    )
+
+    let mergeMac = OvertimeStore.mergeSnapshots(local: localSnap, remote: remoteSnap, preserveLocalDesktopLayout: true)
+    expect(mergeMac.localChanged && mergeMac.remoteChanged, "双端各有新数据，识别为双向变更")
+    expect(mergeMac.merged.entries["2026-11-01"]?.overtimeMinutes == 120, "保留 Mac 独有日期 11-01")
+    expect(mergeMac.merged.entries["2026-11-04"]?.overtimeMinutes == 150, "合并 iPhone 新增日期 11-04")
+    expect(mergeMac.merged.entries["2026-11-02"]?.overtimeMinutes == 180, "同一天 11-02 由更新时间戳较晚的 iPhone 胜出")
+    expect(mergeMac.merged.entries["2026-11-03"] == nil && mergeMac.merged.deletedEntryDates["2026-11-03"] == t3, "iPhone 删除的 11-03 通过墓碑成功删除不复活")
+    expect(mergeMac.merged.settings.baseSalary == 9000, "共享设置（底薪）采用较新的 iPhone 设置")
+    expect(abs(mergeMac.merged.settings.desktopWidgetOpacity - 0.25) < 0.001 && mergeMac.merged.settings.desktopWidgetX == 1120, "Mac 端合并设置时保留本机桌面小组件透明度与坐标")
+    expect(mergeMac.merged.activeTimer?.note == "手机打卡中", "实时计时器状态按最新时间戳同步")
+
+    // 2. 删除后又重新记录同一天 -> 覆盖墓碑
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("OvertimeSyncTest-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let s = OvertimeStore(fileURL: tempDir.appendingPathComponent("store.json"))
+    s.upsertEntry(DailyEntry(dateKey: "2026-11-12", overtimeMinutes: 60), now: t1)
+    s.deleteEntry(for: "2026-11-12", now: t2)
+    expect(s.snapshot.entries["2026-11-12"] == nil && s.snapshot.deletedEntryDates["2026-11-12"] == t2, "删除记录自动写入删除墓碑")
+    s.upsertEntry(DailyEntry(dateKey: "2026-11-12", overtimeMinutes: 120), now: t3)
+    expect(s.snapshot.entries["2026-11-12"]?.overtimeMinutes == 120 && s.snapshot.deletedEntryDates["2026-11-12"] == nil, "同日重新录入后自动清除墓碑")
+
+    // 3. 配对二维码 URL 往返解析
+    let cfg = GitHubSyncConfig(enabled: true, owner: "PPPPPPCJ", repo: "Over_Time_Calculator_Data", branch: "main", filePath: "store.json", token: "github_pat_test_123456")
+    let pairURL = cfg.makePairingURL()
+    expect(pairURL != nil && pairURL!.hasPrefix("overtimebar://pair?"), "生成有效的扫码配对 URL")
+    let decodedCfg = GitHubSyncConfig.fromPairingURL(pairURL ?? "")
+    expect(decodedCfg?.owner == "PPPPPPCJ" && decodedCfg?.repo == "Over_Time_Calculator_Data" && decodedCfg?.token == "github_pat_test_123456" && decodedCfg?.enabled == true, "扫码配对 URL 准确还原同步配置")
+
+    // 4. 回归测试：新装 iPhone（默认设置 + distantPast）拉取旧版 Mac 存档（自定义底薪/倍率 + distantPast）时，必须正确同步设置
+    var legacyCustomSettings = AppSettings.default
+    legacyCustomSettings.baseSalary = 4500
+    legacyCustomSettings.weekendMultiplier = 1.5
+    let freshPhoneSnap = StoreSnapshot(settings: .default, settingsUpdatedAt: .distantPast)
+    let legacyRemoteSnap = StoreSnapshot(exportedAt: t2, settings: legacyCustomSettings, settingsUpdatedAt: .distantPast)
+    let legacyMerge = OvertimeStore.mergeSnapshots(local: freshPhoneSnap, remote: legacyRemoteSnap, preserveLocalDesktopLayout: false)
+    expect(legacyMerge.localChanged && legacyMerge.merged.settings.baseSalary == 4500 && abs(legacyMerge.merged.settings.weekendMultiplier - 1.5) < 0.001, "全新设备拉取旧版无时间戳自定义设置时正确同步底薪与倍率")
+
+    // 5. 回归测试：加载不含 settingsUpdatedAt 的旧版 store.json 时自动迁移补齐时间戳
+    let legacyStoreURL = tempDir.appendingPathComponent("legacy_store.json")
+    let legacyStoreJSON = """
+    {
+      "schemaVersion": 1,
+      "exportedAt": "2026-12-01T03:01:41Z",
+      "settings": {
+        "mode": "standard",
+        "cycleStartDay": 1,
+        "baseSalary": 4500,
+        "useCustomHourlyRate": false,
+        "customHourlyRate": 30,
+        "weekdayMultiplier": 1.5,
+        "weekendMultiplier": 1.5,
+        "holidayMultiplier": 3.0,
+        "hourlyModeUsesMultipliers": false,
+        "hoursPerWorkday": 8.0,
+        "monthlyHealthLimitHours": 36.0,
+        "fixedMonthlyAllowance": 0,
+        "fixedMonthlyDeduction": 0,
+        "quickHourPresets": [1.0, 2.0],
+        "showHoursInMenuBar": true,
+        "showMoneyOnCalendar": true,
+        "showShiftBadgeOnCalendar": true
+      },
+      "entries": {}
+    }
+    """
+    try legacyStoreJSON.write(to: legacyStoreURL, atomically: true, encoding: .utf8)
+    let migratedStore = OvertimeStore(fileURL: legacyStoreURL)
+    expect(migratedStore.snapshot.settings.baseSalary == 4500 && migratedStore.snapshot.settingsUpdatedAt > .distantPast, "加载旧版自定义设置存档时自动补齐 settingsUpdatedAt 时间戳")
+}
+
+print("▶ Suite 6: 国务院法定节假日/补班识别、涨薪历史锁定、统计报表与安全导入")
+do {
+    // 1. 2026 & 2027 法定 3 倍日、连休休息日与周末调休补班日自动识别
+    expect(DateKeyHelper.defaultRateType(forDateKey: "2026-10-01") == .holiday, "2026 国庆节 10-01 自动识别为法定节假日 3x")
+    expect(DateKeyHelper.defaultRateType(forDateKey: "2026-10-05") == .weekend, "2026 国庆连休 10-05 自动识别为休息日倍率")
+    expect(DateKeyHelper.defaultRateType(forDateKey: "2026-10-10") == .weekday, "2026-10-10（周六调休补班）自动识别为平时工作日倍率")
+    expect(DateKeyHelper.defaultRateType(forDateKey: "2027-01-31") == .weekday, "2027-01-31（周日春节补班）自动识别为平时工作日倍率")
+    expect(DateKeyHelper.defaultRateType(forDateKey: "2027-02-05") == .holiday, "2027-02-05（除夕）自动识别为法定节假日 3x")
+
+    // 2. 涨薪自动冻结历史考勤周期费率快照（不篡改旧账单）
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("OvertimeV14Test-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let store = OvertimeStore(fileURL: tempDir.appendingPathComponent("store.json"))
+
+    let julyTime = DateKeyHelper.makeDate(year: 2026, month: 7, day: 15)
+    let decTime = DateKeyHelper.makeDate(year: 2026, month: 12, day: 5)
+
+    var oldCfg = AppSettings.default
+    oldCfg.baseSalary = 4500
+    oldCfg.useCustomHourlyRate = true
+    oldCfg.customHourlyRate = 30
+    oldCfg.weekdayMultiplier = 1.5
+    store.updateSettings(oldCfg, now: julyTime)
+    store.upsertEntry(DailyEntry(dateKey: "2026-07-15", overtimeMinutes: 120, rateType: .weekday), now: julyTime)
+    store.upsertEntry(DailyEntry(dateKey: "2026-12-03", overtimeMinutes: 120, rateType: .weekday), now: decTime)
+
+    // 12月涨薪：底薪 4500 -> 6000，时薪 30 -> 50
+    var raisedCfg = oldCfg
+    raisedCfg.baseSalary = 6000
+    raisedCfg.customHourlyRate = 50
+    store.updateSettings(raisedCfg, now: decTime)
+
+    let julyCycle = DateKeyHelper.cycleRange(anchorYear: 2026, anchorMonth: 7, cycleStartDay: 1)
+    let decCycle = DateKeyHelper.cycleRange(anchorYear: 2026, anchorMonth: 12, cycleStartDay: 1)
+
+    let julySum = OvertimeCalculator.summarize(
+        entries: store.snapshot.entries,
+        cycle: julyCycle,
+        settings: store.snapshot.settings,
+        cycleSnapshots: store.snapshot.cycleRateSnapshots
+    )
+    let decSum = OvertimeCalculator.summarize(
+        entries: store.snapshot.entries,
+        cycle: decCycle,
+        settings: store.snapshot.settings,
+        cycleSnapshots: store.snapshot.cycleRateSnapshots
+    )
+
+    // 7月锁定原费率：2h * 30 * 1.5 = 90，到手 4500 + 90 = 4590
+    expect(julySum.isRateLocked && abs(julySum.overtimePay - 90) < 0.01 && abs(julySum.estimatedTotalPay - 4590) < 0.01, "涨薪后 7 月历史账单保持 4500 底薪原口径不被篡改")
+    // 12月使用新费率：2h * 50 * 1.5 = 150，到手 6000 + 150 = 6150
+    expect(!decSum.isRateLocked && abs(decSum.overtimePay - 150) < 0.01 && abs(decSum.estimatedTotalPay - 6150) < 0.01, "涨薪后当月 12 月账单采用 6000 新底薪计算")
+
+    // 手动解锁 7 月重算验证
+    store.refreshCycleRateToCurrent(cycleKey: "2026-07", now: decTime)
+    let julyUnlocked = OvertimeCalculator.summarize(
+        entries: store.snapshot.entries,
+        cycle: julyCycle,
+        settings: store.snapshot.settings,
+        cycleSnapshots: store.snapshot.cycleRateSnapshots
+    )
+    expect(!julyUnlocked.isRateLocked && abs(julyUnlocked.overtimePay - 150) < 0.01, "手动点击按新费率重算后可更新指定月份")
+
+    // 3. 年度统计与近 6 期趋势 + CSV 底部汇总行
+    let yearSum = OvertimeCalculator.summarizeYear(entries: store.snapshot.entries, year: 2026, settings: store.snapshot.settings)
+    expect(yearSum.totalMinutes == 240 && yearSum.activeMonthsCount == 2 && abs(yearSum.totalOvertimePay - 300) < 0.01, "年度汇总准确聚合全年工时与加班费")
+    let trends = OvertimeCalculator.recentCyclesTrend(entries: store.snapshot.entries, anchorYear: 2026, anchorMonth: 12, count: 6, settings: store.snapshot.settings)
+    expect(trends.count == 6 && trends.last?.totalMinutes == 120, "近 6 期趋势生成准确")
+
+    let csv = OvertimeCalculator.exportCSV(entries: store.snapshot.entries, cycle: decCycle, settings: store.snapshot.settings)
+    expect(csv.contains("\"周期合计\"") && csv.contains("2026-12-01至2026-12-31"), "CSV 底部包含周期范围与合计汇总行")
+
+    // 4. 安全导入备份：不拿旧备份覆盖本地更新的同日记录，且生成 pre-import 备份文件
+    let olderSnap = StoreSnapshot(
+        exportedAt: julyTime,
+        settings: oldCfg,
+        settingsUpdatedAt: julyTime,
+        entries: [
+            "2026-12-03": DailyEntry(dateKey: "2026-12-03", overtimeMinutes: 30, updatedAt: julyTime),
+            "2026-12-04": DailyEntry(dateKey: "2026-12-04", overtimeMinutes: 60, updatedAt: julyTime)
+        ]
+    )
+    let olderData = try OvertimeStore.makeJSONEncoder().encode(olderSnap)
+    let imp = try store.importBackupData(olderData, merge: true)
+    expect(imp.addedCount == 1 && imp.updatedCount == 0 && store.entry(for: "2026-12-03")?.overtimeMinutes == 120, "合并旧备份时仅补缺省日期、不覆盖本地更新的同日记录")
+    let dirFiles = (try? FileManager.default.contentsOfDirectory(atPath: tempDir.path)) ?? []
+    expect(dirFiles.contains(where: { $0.hasPrefix("store.pre-import.") }), "导入前自动留存 pre-import 安全备份文件")
+}
+
 print("\n测试汇总：通过 \(passed) 项，失败 \(failed) 项")
 if failed > 0 {
     exit(1)

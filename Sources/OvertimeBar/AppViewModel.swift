@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 enum PopoverTab: String, CaseIterable, Identifiable {
     case calendar = "日历"
+    case stats = "统计"
     case batch = "批量"
     case settings = "设置"
 
@@ -25,10 +26,13 @@ final class AppViewModel {
     static let shared = AppViewModel()
 
     private let store: OvertimeStore
+    private let syncConfigStore: SyncConfigStore
+    private let syncClient = GitHubSyncClient()
     let widgetController = DesktopWidgetController()
 
     var settings: AppSettings
     var entries: [String: DailyEntry]
+    var cycleRateSnapshots: [String: CycleRateSnapshot]
     var activeTimer: ActiveTimer?
 
     var anchorYear: Int
@@ -41,8 +45,15 @@ final class AppViewModel {
     var toastIsError: Bool = false
     var launchAtLoginEnabled: Bool = LaunchAtLoginManager.isEnabled
 
+    var syncConfig: GitHubSyncConfig
+    var isSyncing: Bool = false
+    var lastSyncMessage: String?
+    var lastSyncError: String?
+
     private var timerTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
+    private var autoSyncTask: Task<Void, Never>?
+    private var periodicSyncTask: Task<Void, Never>?
     private var openMainWindowAction: (() -> Void)?
     private var forceQuitAction: (() -> Void)?
 
@@ -92,11 +103,14 @@ final class AppViewModel {
         }
     }
 
-    init(store: OvertimeStore = OvertimeStore()) {
+    init(store: OvertimeStore = OvertimeStore(), syncConfigStore: SyncConfigStore = SyncConfigStore()) {
         self.store = store
+        self.syncConfigStore = syncConfigStore
         self.settings = store.snapshot.settings
         self.entries = store.snapshot.entries
+        self.cycleRateSnapshots = store.snapshot.cycleRateSnapshots
         self.activeTimer = store.snapshot.activeTimer
+        self.syncConfig = syncConfigStore.config
 
         let today = Date()
         let anchor = DateKeyHelper.anchorYearMonth(for: today, cycleStartDay: store.snapshot.settings.cycleStartDay)
@@ -107,6 +121,7 @@ final class AppViewModel {
         if self.activeTimer != nil {
             startTickerLoop()
         }
+        startPeriodicSyncLoop()
     }
 
     var currentCycle: PayCycleRange {
@@ -122,10 +137,51 @@ final class AppViewModel {
     }
 
     var cycleSummary: CycleSummary {
-        OvertimeCalculator.summarize(entries: entries, cycle: currentCycle, settings: settings)
+        OvertimeCalculator.summarize(
+            entries: entries,
+            cycle: currentCycle,
+            settings: settings,
+            cycleSnapshots: cycleRateSnapshots
+        )
     }
 
-    /// 桌面小组件固定聚焦「当前真实所在考勤周期/本月」的加班汇总，不受主窗口翻看历史月份影响
+    var effectiveCycleSettings: AppSettings {
+        OvertimeCalculator.effectiveSettings(
+            for: currentCycle,
+            globalSettings: settings,
+            cycleSnapshots: cycleRateSnapshots
+        ).settings
+    }
+
+    var isCurrentCycleRateLocked: Bool {
+        cycleRateSnapshots[currentCycle.cycleKey] != nil
+    }
+
+    var recentTrends: [CycleTrendPoint] {
+        OvertimeCalculator.recentCyclesTrend(
+            entries: entries,
+            anchorYear: anchorYear,
+            anchorMonth: anchorMonth,
+            count: 6,
+            settings: settings,
+            cycleSnapshots: cycleRateSnapshots
+        )
+    }
+
+    var currentYearSummary: YearSummary {
+        OvertimeCalculator.summarizeYear(
+            entries: entries,
+            year: anchorYear,
+            settings: settings,
+            cycleSnapshots: cycleRateSnapshots
+        )
+    }
+
+    var currentCycleRecordedEntries: [DailyEntry] {
+        OvertimeCalculator.recordedEntries(in: currentCycle, entries: entries)
+    }
+
+    /// 桌面小组件与顶部菜单栏均固定聚焦「当前真实所在考勤周期/本月」的加班汇总，不受主窗口翻看历史月份影响
     var currentMonthDesktopSummary: CycleSummary {
         let today = Date()
         let anchor = DateKeyHelper.anchorYearMonth(for: today, cycleStartDay: settings.cycleStartDay)
@@ -134,7 +190,12 @@ final class AppViewModel {
             anchorMonth: anchor.month,
             cycleStartDay: settings.cycleStartDay
         )
-        return OvertimeCalculator.summarize(entries: entries, cycle: activeCycle, settings: settings)
+        return OvertimeCalculator.summarize(
+            entries: entries,
+            cycle: activeCycle,
+            settings: settings,
+            cycleSnapshots: cycleRateSnapshots
+        )
     }
 
     var lastSevenDaysActivity: [DayActivityPoint] {
@@ -179,7 +240,7 @@ final class AppViewModel {
             return String(format: "%02d:%02d", h, m)
         }
         guard settings.showHoursInMenuBar else { return "" }
-        let totalMin = cycleSummary.totalOvertimeMinutes
+        let totalMin = currentMonthDesktopSummary.totalOvertimeMinutes
         return totalMin > 0 ? "\(OvertimeCalculator.formatHours(totalMin))h" : "0h"
     }
 
@@ -224,15 +285,61 @@ final class AppViewModel {
         selectedDateKey = DateKeyHelper.dateKey(from: date)
     }
 
+    func jumpToCycle(year: Int, month: Int) {
+        anchorYear = year
+        anchorMonth = month
+        let cycle = currentCycle
+        if selectedDateKey < cycle.startKey || selectedDateKey > cycle.endKey {
+            selectedDateKey = (todayKey >= cycle.startKey && todayKey <= cycle.endKey) ? todayKey : cycle.startKey
+        }
+    }
+
+    func moveSelectedDate(byDays delta: Int) {
+        guard let nextKey = DateKeyHelper.shiftDateKey(selectedDateKey, byDays: delta),
+              let nextDate = DateKeyHelper.date(fromKey: nextKey)
+        else { return }
+        selectedDateKey = nextKey
+        let cycle = currentCycle
+        if nextKey < cycle.startKey || nextKey > cycle.endKey {
+            let anchor = DateKeyHelper.anchorYearMonth(for: nextDate, cycleStartDay: settings.cycleStartDay)
+            anchorYear = anchor.year
+            anchorMonth = anchor.month
+        }
+    }
+
+    func toggleAutoAdvance() {
+        var next = settings
+        next.autoAdvanceAfterQuickSelect.toggle()
+        store.updateSettings(next, touchSyncTimestamp: false)
+        syncFromStore(triggerCloudSync: false)
+        showToast(next.autoAdvanceAfterQuickSelect ? "已开启连录：点快捷工时后自动跳至下一天" : "已关闭连录模式")
+    }
+
+    func unlockCurrentCycleRate() {
+        store.refreshCycleRateToCurrent(cycleKey: currentCycle.cycleKey)
+        syncFromStore(triggerCloudSync: true)
+        showToast("已按当前最新底薪与倍率重算 \(currentCycle.title)")
+    }
+
     // MARK: - Quick Editing
 
-    private func syncFromStore() {
+    private func syncFromStore(triggerCloudSync: Bool = false) {
         self.settings = store.snapshot.settings
         self.entries = store.snapshot.entries
+        self.cycleRateSnapshots = store.snapshot.cycleRateSnapshots
         self.activeTimer = store.snapshot.activeTimer
+        if self.activeTimer != nil && timerTask == nil {
+            startTickerLoop()
+        } else if self.activeTimer == nil && timerTask != nil {
+            stopTickerLoop()
+        }
+        if triggerCloudSync {
+            scheduleAutoSync()
+        }
     }
 
     func setQuickHours(_ hours: Double) {
+        let recordedDay = selectedDateKey.dropFirst(5)
         var entry = selectedEntry
         entry.overtimeMinutes = max(0, Int((hours * 60.0).rounded()))
         entry.startTime = nil
@@ -240,9 +347,12 @@ final class AppViewModel {
         entry.crossesMidnight = false
         entry.breakMinutes = 0
         store.upsertEntry(entry)
-        syncFromStore()
+        syncFromStore(triggerCloudSync: true)
         if entry.overtimeMinutes == 0 {
-            showToast("已清零当天工时")
+            showToast("已清零 \(recordedDay) 工时")
+        } else if settings.autoAdvanceAfterQuickSelect {
+            moveSelectedDate(byDays: 1)
+            showToast("\(recordedDay) 已记 \(OvertimeCalculator.formatHours(entry.overtimeMinutes))h → 跳至 \(selectedDateKey.dropFirst(5))")
         } else {
             showToast("已记录 \(OvertimeCalculator.formatHours(entry.overtimeMinutes)) 小时")
         }
@@ -254,14 +364,14 @@ final class AppViewModel {
         entry.startTime = nil
         entry.endTime = nil
         store.upsertEntry(entry)
-        syncFromStore()
+        syncFromStore(triggerCloudSync: true)
     }
 
     func setRateType(_ rateType: OvertimeRateType) {
         var entry = selectedEntry
         entry.rateType = rateType
         store.upsertEntry(entry)
-        syncFromStore()
+        syncFromStore(triggerCloudSync: true)
     }
 
     func setShiftTag(_ tag: ShiftTag) {
@@ -273,7 +383,7 @@ final class AppViewModel {
             // 保持手动填过的调休扣减，不强行清空
         }
         store.upsertEntry(entry)
-        syncFromStore()
+        syncFromStore(triggerCloudSync: true)
     }
 
     func applyTimeRange(start: String, end: String, breakMinutes: Int) {
@@ -290,7 +400,7 @@ final class AppViewModel {
             entry.crossesMidnight = result.crossesMidnight
             entry.breakMinutes = breakMinutes
             store.upsertEntry(entry)
-            syncFromStore()
+            syncFromStore(triggerCloudSync: true)
             let crossHint = result.crossesMidnight ? "（跨夜）" : ""
             showToast("已保存 \(OvertimeCalculator.formatHours(result.durationMinutes)) 小时\(crossHint)")
         } catch {
@@ -305,13 +415,13 @@ final class AppViewModel {
         entry.deduction = max(0, deduction)
         entry.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
         store.upsertEntry(entry)
-        syncFromStore()
+        syncFromStore(triggerCloudSync: true)
         showToast("已更新当日详情")
     }
 
     func clearSelectedDay() {
         store.deleteEntry(for: selectedDateKey)
-        syncFromStore()
+        syncFromStore(triggerCloudSync: true)
         showToast("已清空 \(selectedDateKey) 记录")
     }
 
@@ -336,7 +446,7 @@ final class AppViewModel {
             overrideRateType: overrideRateType,
             note: note
         )
-        syncFromStore()
+        syncFromStore(triggerCloudSync: true)
         showToast("已批量更新 \(dateKeys.count) 天记录")
         activeTab = .calendar
     }
@@ -349,7 +459,7 @@ final class AppViewModel {
         )
         entry.overtimeMinutes = max(0, min(24 * 60, entry.overtimeMinutes + delta))
         store.upsertEntry(entry)
-        syncFromStore()
+        syncFromStore(triggerCloudSync: true)
         showToast("今日已累计 \(OvertimeCalculator.formatHours(entry.overtimeMinutes)) 小时")
     }
 
@@ -366,8 +476,8 @@ final class AppViewModel {
         if let alwaysOnTop { next.desktopWidgetAlwaysOnTop = alwaysOnTop }
         if let locked { next.desktopWidgetLocked = locked }
         if let opacity { next.desktopWidgetOpacity = min(1.0, max(0.0, opacity)) }
-        store.updateSettings(next)
-        syncFromStore()
+        store.updateSettings(next, touchSyncTimestamp: false)
+        syncFromStore(triggerCloudSync: false)
         widgetController.syncWithSettings()
     }
 
@@ -375,7 +485,7 @@ final class AppViewModel {
         var next = settings
         next.desktopWidgetX = x
         next.desktopWidgetY = y
-        store.updateSettings(next)
+        store.updateSettings(next, touchSyncTimestamp: false)
         self.settings = store.snapshot.settings
     }
 
@@ -383,8 +493,8 @@ final class AppViewModel {
 
     func saveSettings(_ newSettings: AppSettings) {
         let oldStartDay = settings.cycleStartDay
-        store.updateSettings(newSettings)
-        syncFromStore()
+        store.updateSettings(newSettings, touchSyncTimestamp: true)
+        syncFromStore(triggerCloudSync: true)
         if oldStartDay != newSettings.cycleStartDay {
             let anchor = DateKeyHelper.anchorYearMonth(for: Date(), cycleStartDay: newSettings.cycleStartDay)
             anchorYear = anchor.year
@@ -397,10 +507,12 @@ final class AppViewModel {
     // MARK: - Live Timer
 
     func startLiveTimer() {
-        store.startTimer(now: Date())
-        syncFromStore()
-        now = Date()
+        let nowDt = Date()
+        store.startTimer(now: nowDt)
+        syncFromStore(triggerCloudSync: true)
+        now = nowDt
         startTickerLoop()
+        TimerNotificationHelper.scheduleReminders(startedAt: nowDt)
         showToast("已开始加班计时，菜单栏将实时显示")
     }
 
@@ -408,7 +520,8 @@ final class AppViewModel {
         do {
             let saved = try store.stopAndCommitTimer(now: Date())
             stopTickerLoop()
-            syncFromStore()
+            TimerNotificationHelper.cancelReminders()
+            syncFromStore(triggerCloudSync: true)
             selectedDateKey = saved.dateKey
             showToast("打卡完成，已累计 \(OvertimeCalculator.formatHours(saved.overtimeMinutes)) 小时")
         } catch {
@@ -419,7 +532,8 @@ final class AppViewModel {
     func cancelLiveTimer() {
         store.cancelTimer()
         stopTickerLoop()
-        syncFromStore()
+        TimerNotificationHelper.cancelReminders()
+        syncFromStore(triggerCloudSync: true)
         showToast("已取消本次计时")
     }
 
@@ -449,7 +563,12 @@ final class AppViewModel {
         panel.allowedContentTypes = [.commaSeparatedText]
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        let csv = OvertimeCalculator.exportCSV(entries: entries, cycle: currentCycle, settings: settings)
+        let csv = OvertimeCalculator.exportCSV(
+            entries: entries,
+            cycle: currentCycle,
+            settings: settings,
+            cycleSnapshots: cycleRateSnapshots
+        )
         do {
             try csv.write(to: url, atomically: true, encoding: .utf8)
             showToast("CSV 导出成功")
@@ -486,7 +605,7 @@ final class AppViewModel {
         do {
             let data = try Data(contentsOf: url)
             let result = try store.importBackupData(data, merge: true)
-            syncFromStore()
+            syncFromStore(triggerCloudSync: true)
             showToast("导入成功：新增 \(result.addedCount) 天，更新 \(result.updatedCount) 天")
         } catch {
             showToast(error.localizedDescription, isError: true)
@@ -495,6 +614,125 @@ final class AppViewModel {
 
     func revealDataFolder() {
         NSWorkspace.shared.activateFileViewerSelecting([store.fileURL])
+    }
+
+    // MARK: - Private GitHub Cloud Sync
+
+    func saveSyncConfig(_ next: GitHubSyncConfig, syncImmediately: Bool = false) {
+        let cleaned = GitHubSyncConfig(
+            enabled: next.enabled,
+            owner: next.owner,
+            repo: next.repo,
+            branch: next.branch,
+            filePath: next.filePath,
+            token: next.token,
+            autoSync: next.autoSync,
+            lastSyncedAt: syncConfig.lastSyncedAt
+        )
+        syncConfigStore.save(cleaned)
+        syncConfig = syncConfigStore.config
+        lastSyncError = nil
+
+        if syncImmediately && cleaned.enabled && cleaned.isConfigured {
+            Task { [weak self] in
+                await self?.syncNow(silent: false)
+            }
+        } else {
+            showToast("云同步配置已保存")
+        }
+    }
+
+    func testSyncConnection(config overrideConfig: GitHubSyncConfig? = nil) {
+        let target = overrideConfig ?? syncConfig
+        guard !isSyncing else { return }
+        isSyncing = true
+        lastSyncError = nil
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isSyncing = false }
+            do {
+                let repoName = try await self.syncClient.verifyPrivateRepository(config: target)
+                self.lastSyncMessage = "已连接私有仓库：\(repoName)"
+                self.showToast("连接成功：\(repoName)（Private）")
+            } catch {
+                self.lastSyncError = error.localizedDescription
+                self.showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func syncNow(silent: Bool = false) async {
+        guard syncConfig.enabled, syncConfig.isConfigured else {
+            if !silent {
+                showToast("请先在「设置 → 云同步」填写私有仓库与 Token", isError: true)
+            }
+            return
+        }
+        guard !isSyncing else { return }
+        isSyncing = true
+        lastSyncError = nil
+        defer { isSyncing = false }
+
+        do {
+            let outcome = try await syncClient.sync(
+                store: store,
+                config: syncConfig,
+                deviceLabel: "macOS",
+                preserveLocalDesktopLayout: true
+            )
+            var updatedCfg = syncConfig
+            updatedCfg.lastSyncedAt = outcome.syncedAt
+            syncConfigStore.save(updatedCfg)
+            syncConfig = updatedCfg
+            lastSyncMessage = outcome.summaryMessage
+
+            if outcome.pulledChanges {
+                syncFromStore(triggerCloudSync: false)
+                widgetController.syncWithSettings()
+            }
+            if !silent {
+                showToast(outcome.summaryMessage)
+            }
+        } catch {
+            lastSyncError = error.localizedDescription
+            if !silent {
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func syncIfStale(minIntervalSeconds: TimeInterval = 30) {
+        guard syncConfig.enabled, syncConfig.autoSync, syncConfig.isConfigured, !isSyncing else { return }
+        if let last = syncConfig.lastSyncedAt, Date().timeIntervalSince(last) < minIntervalSeconds {
+            return
+        }
+        Task { [weak self] in
+            await self?.syncNow(silent: true)
+        }
+    }
+
+    private func scheduleAutoSync() {
+        guard syncConfig.enabled, syncConfig.autoSync, syncConfig.isConfigured else { return }
+        autoSyncTask?.cancel()
+        autoSyncTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            await self?.syncNow(silent: true)
+        }
+    }
+
+    private func startPeriodicSyncLoop() {
+        periodicSyncTask?.cancel()
+        periodicSyncTask = Task { [weak self] in
+            // 启动后延迟 3 秒拉一次远端最新记录，随后每 5 分钟自动后台同步一次
+            try? await Task.sleep(for: .seconds(3))
+            while !Task.isCancelled {
+                if let self, self.syncConfig.enabled, self.syncConfig.autoSync, self.syncConfig.isConfigured {
+                    await self.syncNow(silent: true)
+                }
+                try? await Task.sleep(for: .seconds(300))
+            }
+        }
     }
 
     // MARK: - Toast
