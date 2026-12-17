@@ -25,6 +25,7 @@ final class iOSViewModel {
 
     var anchorYear: Int
     var anchorMonth: Int
+    var currentDayKey: String
     var selectedDateKey: String
     var selectedTab: iOSTab = .calendar
 
@@ -51,22 +52,32 @@ final class iOSViewModel {
         self.syncConfig = syncConfigStore.config
 
         let today = Date()
+        let todayStr = DateKeyHelper.dateKey(from: today)
         let anchor = DateKeyHelper.anchorYearMonth(for: today, cycleStartDay: store.snapshot.settings.cycleStartDay)
         self.anchorYear = anchor.year
         self.anchorMonth = anchor.month
-        self.selectedDateKey = DateKeyHelper.dateKey(from: today)
+        self.currentDayKey = todayStr
+        self.selectedDateKey = todayStr
 
         if self.activeTimer != nil {
             startTickerLoop()
         }
 
-        NotificationCenter.default.addObserver(
+        let nc = NotificationCenter.default
+        nc.addObserver(
             forName: .overtimeExternalStoreDidUpdate,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.reloadStoreFromDisk()
+            }
+        }
+        for name in [Notification.Name.NSCalendarDayChanged, UIApplication.significantTimeChangeNotification] {
+            nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.refreshCurrentDayIfNeeded()
+                }
             }
         }
     }
@@ -134,7 +145,7 @@ final class iOSViewModel {
     }
 
     var todayKey: String {
-        DateKeyHelper.dateKey(from: Date())
+        currentDayKey
     }
 
     var selectedEntry: DailyEntry {
@@ -170,10 +181,25 @@ final class iOSViewModel {
 
     func jumpToToday() {
         let today = Date()
+        refreshCurrentDayIfNeeded(now: today)
         let anchor = DateKeyHelper.anchorYearMonth(for: today, cycleStartDay: settings.cycleStartDay)
         anchorYear = anchor.year
         anchorMonth = anchor.month
-        selectedDateKey = DateKeyHelper.dateKey(from: today)
+        selectedDateKey = currentDayKey
+    }
+
+    func refreshCurrentDayIfNeeded(now currentNow: Date = Date()) {
+        let latestKey = DateKeyHelper.dateKey(from: currentNow)
+        guard latestKey != currentDayKey else { return }
+        let previousDayKey = currentDayKey
+        currentDayKey = latestKey
+        self.now = currentNow
+        if selectedDateKey == previousDayKey {
+            selectedDateKey = latestKey
+            let anchor = DateKeyHelper.anchorYearMonth(for: currentNow, cycleStartDay: settings.cycleStartDay)
+            anchorYear = anchor.year
+            anchorMonth = anchor.month
+        }
     }
 
     func selectDate(_ date: Date) {
@@ -368,6 +394,7 @@ final class iOSViewModel {
 
     func startLiveTimer() {
         let nowDt = Date()
+        refreshCurrentDayIfNeeded(now: nowDt)
         store.startTimer(now: nowDt)
         syncFromStore(triggerCloudSync: true)
         now = nowDt
@@ -430,6 +457,7 @@ final class iOSViewModel {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, self.activeTimer != nil else { break }
                 self.now = Date()
+                self.refreshCurrentDayIfNeeded(now: self.now)
             }
         }
     }

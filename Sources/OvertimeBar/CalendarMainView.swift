@@ -56,6 +56,7 @@ struct RootPopoverView: View {
         .onAppear {
             vm.ensureDesktopWidgetAttached()
             vm.refreshLaunchAtLoginStatus()
+            vm.refreshCurrentDayIfNeeded()
             vm.syncIfStale(minIntervalSeconds: 30)
             if !isStandaloneWindow {
                 NSApplication.shared.activate()
@@ -274,12 +275,17 @@ struct CalendarDashboardView: View {
                 }
             }
 
-            // 健康参考进度条 + 分类统计
+            // 健康参考进度条 + 分类统计（若本周期有请调休，直观一并展示）
             VStack(spacing: 4) {
-                HStack {
+                HStack(spacing: 4) {
                     Text("平时 \(OvertimeCalculator.formatHours(s.weekdayMinutes))h · 周末 \(OvertimeCalculator.formatHours(s.weekendMinutes))h · 节日 \(OvertimeCalculator.formatHours(s.holidayMinutes))h")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
+                    if s.cycleCompOffUsedMinutes > 0 && cfg.mode != .compOff {
+                        Text("· 调休 -\(OvertimeCalculator.formatHours(s.cycleCompOffUsedMinutes))h")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.purple)
+                    }
                     Spacer()
                     let pct = Int((s.healthUsageRatio * 100).rounded())
                     Text("\(pct)% / \(Int(cfg.monthlyHealthLimitHours))h")
@@ -467,16 +473,38 @@ struct CalendarDayCell: View {
                     .padding(.vertical, isToday ? 1 : 0)
                     .background(isToday ? Capsule().fill(Color.blue) : nil)
 
+                if let note = entry?.note, !note.isEmpty {
+                    Circle()
+                        .fill(Color.orange.opacity(0.85))
+                        .frame(width: 4, height: 4)
+                }
+
                 Spacer(minLength: 0)
 
-                if settings.showShiftBadgeOnCalendar,
-                   let badge = entry?.shiftTag.badgeText {
+                if let e = entry, e.compOffUsedMinutes > 0, e.overtimeMinutes > 0 {
+                    // 同一天既有加班又有请调休（如上午调休 3.5h、晚上加班 3h）：右上角醒目展示「调3.5h」
+                    Text("调\(OvertimeCalculator.formatHours(e.compOffUsedMinutes))h")
+                        .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 3.5)
+                        .padding(.vertical, 0.5)
+                        .background(RoundedRectangle(cornerRadius: 3).fill(Color.purple))
+                        .lineLimit(1)
+                } else if settings.showShiftBadgeOnCalendar,
+                          let badge = entry?.shiftTag.badgeText {
                     Text(badge)
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 3.5)
                         .padding(.vertical, 0.5)
                         .background(RoundedRectangle(cornerRadius: 3).fill(shiftColor(entry!.shiftTag)))
+                } else if let e = entry, e.compOffUsedMinutes > 0 {
+                    Text("调")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 3.5)
+                        .padding(.vertical, 0.5)
+                        .background(RoundedRectangle(cornerRadius: 3).fill(Color.purple))
                 } else if let special {
                     Text(special.shortBadge)
                         .font(.system(size: 8.5, weight: .bold))
@@ -539,6 +567,9 @@ struct CalendarDayCell: View {
         }
         if let e = entry, e.overtimeMinutes > 0 {
             return rateColor(e.rateType).opacity(0.07)
+        }
+        if let e = entry, e.compOffUsedMinutes > 0 {
+            return Color.purple.opacity(0.08)
         }
         return Color(nsColor: .textBackgroundColor).opacity(0.55)
     }
@@ -664,6 +695,11 @@ struct QuickDayEditorView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.orange)
                 }
+                if entry.compOffUsedMinutes > 0 {
+                    Text("· 调休-\(OvertimeCalculator.formatHours(entry.compOffUsedMinutes))h")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(.purple)
+                }
                 Spacer()
 
                 if inputMode == 0 {
@@ -781,8 +817,8 @@ struct QuickDayEditorView: View {
                 }
             }
 
-            // 折叠区：补贴 / 扣款 / 调休扣减 / 备注
-            DisclosureGroup("备注 / 补贴扣款 / 请调休", isExpanded: $showMoreDetails) {
+            // 折叠区：补贴 / 扣款 / 调休扣减 / 备注（有值时在标题直接预览，无需点开也能看见）
+            DisclosureGroup(extrasHeaderTitle(for: entry), isExpanded: $showMoreDetails) {
                 VStack(spacing: 7) {
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -849,5 +885,25 @@ struct QuickDayEditorView: View {
         allowanceStr = entry.allowance > 0 ? OvertimeCalculator.formatMoney(entry.allowance) : "0"
         deductionStr = entry.deduction > 0 ? OvertimeCalculator.formatMoney(entry.deduction) : "0"
         noteStr = entry.note
+    }
+
+    private func extrasHeaderTitle(for entry: DailyEntry) -> String {
+        var tags: [String] = []
+        if entry.compOffUsedMinutes > 0 {
+            tags.append("调休\(OvertimeCalculator.formatHours(entry.compOffUsedMinutes))h")
+        }
+        if entry.allowance > 0 {
+            tags.append("补¥\(OvertimeCalculator.formatMoney(entry.allowance))")
+        }
+        if entry.deduction > 0 {
+            tags.append("扣¥\(OvertimeCalculator.formatMoney(entry.deduction))")
+        }
+        if !entry.note.isEmpty {
+            tags.append(entry.note)
+        }
+        if tags.isEmpty {
+            return "备注 / 补贴扣款 / 请调休"
+        }
+        return "备注与调休：\(tags.joined(separator: " · "))"
     }
 }

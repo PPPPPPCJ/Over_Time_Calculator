@@ -162,10 +162,15 @@ struct iOSCalendarView: View {
             }
 
             VStack(spacing: 5) {
-                HStack {
+                HStack(spacing: 4) {
                     Text("平时 \(OvertimeCalculator.formatHours(s.weekdayMinutes))h · 周末 \(OvertimeCalculator.formatHours(s.weekendMinutes))h · 节日 \(OvertimeCalculator.formatHours(s.holidayMinutes))h")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                    if s.cycleCompOffUsedMinutes > 0 && cfg.mode != .compOff {
+                        Text("· 调休-\(OvertimeCalculator.formatHours(s.cycleCompOffUsedMinutes))h")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.purple)
+                    }
                     Spacer()
                     let pct = Int((s.healthUsageRatio * 100).rounded())
                     Text("\(pct)% / \(Int(cfg.monthlyHealthLimitHours))h")
@@ -316,7 +321,7 @@ private struct iOSDayCell: View {
         }()
 
         VStack(spacing: 2) {
-            HStack(spacing: 1) {
+            HStack(spacing: 1.5) {
                 Text(showMonthPrefix ? "\(monthNum)/1" : "\(dayNum)")
                     .font(.system(size: 11.5, weight: isToday || isSelected ? .bold : .medium))
                     .foregroundStyle(isToday ? .white : (isRestHighlight ? Color.orange : Color.primary))
@@ -324,15 +329,34 @@ private struct iOSDayCell: View {
                     .padding(.vertical, isToday ? 1 : 0)
                     .background(isToday ? Capsule().fill(Color.blue) : nil)
 
+                if let note = entry?.note, !note.isEmpty {
+                    Circle().fill(Color.orange.opacity(0.85)).frame(width: 4, height: 4)
+                }
+
                 Spacer(minLength: 0)
 
-                if settings.showShiftBadgeOnCalendar, let badge = entry?.shiftTag.badgeText {
+                if let e = entry, e.compOffUsedMinutes > 0, e.overtimeMinutes > 0 {
+                    Text("调\(OvertimeCalculator.formatHours(e.compOffUsedMinutes))h")
+                        .font(.system(size: 8, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 3)
+                        .padding(.vertical, 0.5)
+                        .background(RoundedRectangle(cornerRadius: 3).fill(Color.purple))
+                        .lineLimit(1)
+                } else if settings.showShiftBadgeOnCalendar, let badge = entry?.shiftTag.badgeText {
                     Text(badge)
                         .font(.system(size: 8.5, weight: .bold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 3)
                         .padding(.vertical, 0.5)
                         .background(RoundedRectangle(cornerRadius: 3).fill(shiftColor(entry!.shiftTag)))
+                } else if let e = entry, e.compOffUsedMinutes > 0 {
+                    Text("调")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 3)
+                        .padding(.vertical, 0.5)
+                        .background(RoundedRectangle(cornerRadius: 3).fill(Color.purple))
                 } else if let special {
                     Text(special.shortBadge)
                         .font(.system(size: 8.5, weight: .bold))
@@ -387,6 +411,7 @@ private struct iOSDayCell: View {
     private var cellBackground: Color {
         if isSelected { return Color.blue.opacity(0.13) }
         if let e = entry, e.overtimeMinutes > 0 { return rateColor(e.rateType).opacity(0.08) }
+        if let e = entry, e.compOffUsedMinutes > 0 { return Color.purple.opacity(0.09) }
         return Color(.tertiarySystemGroupedBackground).opacity(0.6)
     }
 
@@ -518,6 +543,11 @@ private struct iOSQuickDayEditor: View {
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(.orange)
                 }
+                if entry.compOffUsedMinutes > 0 {
+                    Text("· 调休-\(OvertimeCalculator.formatHours(entry.compOffUsedMinutes))h")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.purple)
+                }
                 Spacer()
                 Picker("", selection: $inputMode) {
                     Text("快捷选").tag(0)
@@ -601,7 +631,7 @@ private struct iOSQuickDayEditor: View {
                 }
             }
 
-            DisclosureGroup("备注 / 补贴扣款 / 请调休", isExpanded: $showMoreDetails) {
+            DisclosureGroup(extrasHeaderTitle(for: entry), isExpanded: $showMoreDetails) {
                 VStack(spacing: 10) {
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 3) {
@@ -660,5 +690,22 @@ private struct iOSQuickDayEditor: View {
         allowanceStr = entry.allowance > 0 ? OvertimeCalculator.formatMoney(entry.allowance) : "0"
         deductionStr = entry.deduction > 0 ? OvertimeCalculator.formatMoney(entry.deduction) : "0"
         noteStr = entry.note
+    }
+
+    private func extrasHeaderTitle(for entry: DailyEntry) -> String {
+        var tags: [String] = []
+        if entry.compOffUsedMinutes > 0 {
+            tags.append("调休\(OvertimeCalculator.formatHours(entry.compOffUsedMinutes))h")
+        }
+        if entry.allowance > 0 {
+            tags.append("补¥\(OvertimeCalculator.formatMoney(entry.allowance))")
+        }
+        if entry.deduction > 0 {
+            tags.append("扣¥\(OvertimeCalculator.formatMoney(entry.deduction))")
+        }
+        if !entry.note.isEmpty {
+            tags.append(entry.note)
+        }
+        return tags.isEmpty ? "备注 / 补贴扣款 / 请调休" : "备注与调休：\(tags.joined(separator: " · "))"
     }
 }

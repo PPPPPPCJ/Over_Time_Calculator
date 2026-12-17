@@ -227,14 +227,17 @@ struct StatsDashboardView: View {
             Spacer()
 
             VStack(alignment: .trailing, spacing: 1) {
-                if entry.overtimeMinutes > 0 {
-                    Text("+\(OvertimeCalculator.formatHours(entry.overtimeMinutes))h · \(entry.rateType.shortLabel)\(String(format: "%.1fx", settings.multiplier(for: entry.rateType)))")
-                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                        .foregroundStyle(.blue)
-                } else if entry.compOffUsedMinutes > 0 {
-                    Text("调休 -\(OvertimeCalculator.formatHours(entry.compOffUsedMinutes))h")
-                        .font(.system(size: 11.5, weight: .bold))
-                        .foregroundStyle(.purple)
+                HStack(spacing: 4) {
+                    if entry.overtimeMinutes > 0 {
+                        Text("+\(OvertimeCalculator.formatHours(entry.overtimeMinutes))h · \(entry.rateType.shortLabel)\(String(format: "%.1fx", settings.multiplier(for: entry.rateType)))")
+                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(.blue)
+                    }
+                    if entry.compOffUsedMinutes > 0 {
+                        Text("调休-\(OvertimeCalculator.formatHours(entry.compOffUsedMinutes))h")
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                            .foregroundStyle(.purple)
+                    }
                 }
 
                 if settings.mode != .compOff && pay > 0 {

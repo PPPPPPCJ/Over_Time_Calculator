@@ -226,14 +226,17 @@ struct iOSStatsView: View {
             Spacer()
 
             VStack(alignment: .trailing, spacing: 2) {
-                if entry.overtimeMinutes > 0 {
-                    Text("+\(OvertimeCalculator.formatHours(entry.overtimeMinutes))h · \(entry.rateType.shortLabel)\(String(format: "%.1fx", settings.multiplier(for: entry.rateType)))")
-                        .font(.system(size: 13, weight: .bold, design: .rounded))
-                        .foregroundStyle(.blue)
-                } else if entry.compOffUsedMinutes > 0 {
-                    Text("调休 -\(OvertimeCalculator.formatHours(entry.compOffUsedMinutes))h")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.purple)
+                HStack(spacing: 5) {
+                    if entry.overtimeMinutes > 0 {
+                        Text("+\(OvertimeCalculator.formatHours(entry.overtimeMinutes))h · \(entry.rateType.shortLabel)\(String(format: "%.1fx", settings.multiplier(for: entry.rateType)))")
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                            .foregroundStyle(.blue)
+                    }
+                    if entry.compOffUsedMinutes > 0 {
+                        Text("调休-\(OvertimeCalculator.formatHours(entry.compOffUsedMinutes))h")
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                            .foregroundStyle(.purple)
+                    }
                 }
                 if settings.mode != .compOff && pay > 0 {
                     Text("¥\(OvertimeCalculator.formatMoney(pay))")

@@ -352,11 +352,14 @@ struct DesktopWidgetContentView: View {
                         .foregroundStyle(secondaryKpiColor(cfg: cfg))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
-                    Text("平时 \(OvertimeCalculator.formatHours(summary.weekdayMinutes))h · 周末 \(OvertimeCalculator.formatHours(summary.weekendMinutes))h · 节 \(OvertimeCalculator.formatHours(summary.holidayMinutes))h")
+                    let compExtra = summary.cycleCompOffUsedMinutes > 0
+                        ? " · 调-\(OvertimeCalculator.formatHours(summary.cycleCompOffUsedMinutes))h"
+                        : ""
+                    Text("平时 \(OvertimeCalculator.formatHours(summary.weekdayMinutes))h · 周末 \(OvertimeCalculator.formatHours(summary.weekendMinutes))h · 节 \(OvertimeCalculator.formatHours(summary.holidayMinutes))h\(compExtra)")
                         .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.75)
                 }
             }
             .frame(width: 162, alignment: .leading)

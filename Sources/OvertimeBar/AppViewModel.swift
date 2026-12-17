@@ -37,6 +37,7 @@ final class AppViewModel {
 
     var anchorYear: Int
     var anchorMonth: Int
+    var currentDayKey: String
     var selectedDateKey: String
     var activeTab: PopoverTab = .calendar
 
@@ -54,6 +55,7 @@ final class AppViewModel {
     private var toastTask: Task<Void, Never>?
     private var autoSyncTask: Task<Void, Never>?
     private var periodicSyncTask: Task<Void, Never>?
+    private var dayRolloverTask: Task<Void, Never>?
     private var openMainWindowAction: (() -> Void)?
     private var forceQuitAction: (() -> Void)?
 
@@ -113,14 +115,18 @@ final class AppViewModel {
         self.syncConfig = syncConfigStore.config
 
         let today = Date()
+        let todayStr = DateKeyHelper.dateKey(from: today)
         let anchor = DateKeyHelper.anchorYearMonth(for: today, cycleStartDay: store.snapshot.settings.cycleStartDay)
         self.anchorYear = anchor.year
         self.anchorMonth = anchor.month
-        self.selectedDateKey = DateKeyHelper.dateKey(from: today)
+        self.currentDayKey = todayStr
+        self.selectedDateKey = todayStr
 
         if self.activeTimer != nil {
             startTickerLoop()
         }
+        registerSystemDayChangeObservers()
+        startDayRolloverLoop()
         startPeriodicSyncLoop()
     }
 
@@ -183,7 +189,7 @@ final class AppViewModel {
 
     /// 桌面小组件与顶部菜单栏均固定聚焦「当前真实所在考勤周期/本月」的加班汇总，不受主窗口翻看历史月份影响
     var currentMonthDesktopSummary: CycleSummary {
-        let today = Date()
+        let today = DateKeyHelper.date(fromKey: currentDayKey) ?? Date()
         let anchor = DateKeyHelper.anchorYearMonth(for: today, cycleStartDay: settings.cycleStartDay)
         let activeCycle = DateKeyHelper.cycleRange(
             anchorYear: anchor.year,
@@ -200,8 +206,8 @@ final class AppViewModel {
 
     var lastSevenDaysActivity: [DayActivityPoint] {
         let cal = DateKeyHelper.gregorian
-        let today = Date()
-        let todayStr = DateKeyHelper.dateKey(from: today, calendar: cal)
+        let todayStr = currentDayKey
+        let today = DateKeyHelper.date(fromKey: todayStr, calendar: cal) ?? Date()
         let weekdayShorts = ["", "日", "一", "二", "三", "四", "五", "六"]
 
         return (-6...0).compactMap { offset in
@@ -219,7 +225,7 @@ final class AppViewModel {
     }
 
     var todayKey: String {
-        DateKeyHelper.dateKey(from: Date())
+        currentDayKey
     }
 
     var selectedEntry: DailyEntry {
@@ -275,10 +281,26 @@ final class AppViewModel {
 
     func jumpToToday() {
         let today = Date()
+        refreshCurrentDayIfNeeded(now: today)
         let anchor = DateKeyHelper.anchorYearMonth(for: today, cycleStartDay: settings.cycleStartDay)
         anchorYear = anchor.year
         anchorMonth = anchor.month
-        selectedDateKey = DateKeyHelper.dateKey(from: today)
+        selectedDateKey = currentDayKey
+    }
+
+    func refreshCurrentDayIfNeeded(now currentNow: Date = Date()) {
+        let latestKey = DateKeyHelper.dateKey(from: currentNow)
+        guard latestKey != currentDayKey else { return }
+        let previousDayKey = currentDayKey
+        currentDayKey = latestKey
+        self.now = currentNow
+        if selectedDateKey == previousDayKey {
+            selectedDateKey = latestKey
+            let anchor = DateKeyHelper.anchorYearMonth(for: currentNow, cycleStartDay: settings.cycleStartDay)
+            anchorYear = anchor.year
+            anchorMonth = anchor.month
+        }
+        widgetController.syncWithSettings()
     }
 
     func selectDate(_ date: Date) {
@@ -452,6 +474,7 @@ final class AppViewModel {
     }
 
     func quickAddToday(minutes delta: Int) {
+        refreshCurrentDayIfNeeded()
         let key = todayKey
         var entry = entries[key] ?? DailyEntry(
             dateKey: key,
@@ -508,6 +531,7 @@ final class AppViewModel {
 
     func startLiveTimer() {
         let nowDt = Date()
+        refreshCurrentDayIfNeeded(now: nowDt)
         store.startTimer(now: nowDt)
         syncFromStore(triggerCloudSync: true)
         now = nowDt
@@ -544,6 +568,7 @@ final class AppViewModel {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, self.activeTimer != nil else { break }
                 self.now = Date()
+                self.refreshCurrentDayIfNeeded(now: self.now)
             }
         }
     }
@@ -718,6 +743,47 @@ final class AppViewModel {
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
             await self?.syncNow(silent: true)
+        }
+    }
+
+    private func registerSystemDayChangeObservers() {
+        let nc = NotificationCenter.default
+        let dayNotifications: [Notification.Name] = [
+            .NSCalendarDayChanged,
+            .NSSystemClockDidChange,
+            NSApplication.didBecomeActiveNotification
+        ]
+        for name in dayNotifications {
+            nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.refreshCurrentDayIfNeeded()
+                }
+            }
+        }
+
+        let ws = NSWorkspace.shared.notificationCenter
+        let wakeNotifications: [Notification.Name] = [
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification
+        ]
+        for name in wakeNotifications {
+            ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.refreshCurrentDayIfNeeded()
+                    self?.syncIfStale(minIntervalSeconds: 30)
+                }
+            }
+        }
+    }
+
+    private func startDayRolloverLoop() {
+        dayRolloverTask?.cancel()
+        dayRolloverTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled else { break }
+                self?.refreshCurrentDayIfNeeded()
+            }
         }
     }
 

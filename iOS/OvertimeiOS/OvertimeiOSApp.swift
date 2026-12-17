@@ -54,6 +54,7 @@ struct OvertimeiOSApp: App {
             .animation(.easeInOut(duration: 0.2), value: vm.toastMessage)
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
+                    vm.refreshCurrentDayIfNeeded()
                     vm.reloadStoreFromDisk()
                     vm.syncIfStale(minIntervalSeconds: 15)
                 }
