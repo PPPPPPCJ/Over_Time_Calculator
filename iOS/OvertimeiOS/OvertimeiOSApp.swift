@@ -5,6 +5,17 @@ import SwiftUI
 struct OvertimeiOSApp: App {
     @State private var vm = iOSViewModel()
     @Environment(\.scenePhase) private var scenePhase
+    @State private var showLaunchPoster: Bool = {
+        if UserDefaults.standard.object(forKey: "overtime_show_launch_poster") == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: "overtime_show_launch_poster")
+    }()
+    @State private var isPreviewingLaunchPoster: Bool = false
+
+    private var isPosterOverlayActive: Bool {
+        showLaunchPoster || isPreviewingLaunchPoster
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -28,7 +39,11 @@ struct OvertimeiOSApp: App {
                         }
                         .tag(iOSTab.batch)
 
-                    iOSSettingsView(vm: vm)
+                    iOSSettingsView(vm: vm) {
+                        withAnimation(.easeInOut(duration: 0.28)) {
+                            isPreviewingLaunchPoster = true
+                        }
+                    }
                         .tabItem {
                             Label("设置", systemImage: "gearshape")
                         }
@@ -49,6 +64,17 @@ struct OvertimeiOSApp: App {
                         .padding(.bottom, 64)
                         .allowsHitTesting(false)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
+                if isPosterOverlayActive {
+                    LaunchPosterView(isPreview: isPreviewingLaunchPoster) {
+                        withAnimation(.easeInOut(duration: 0.42)) {
+                            showLaunchPoster = false
+                            isPreviewingLaunchPoster = false
+                        }
+                    }
+                    .zIndex(100)
+                    .transition(.opacity)
                 }
             }
             .animation(.easeInOut(duration: 0.2), value: vm.toastMessage)

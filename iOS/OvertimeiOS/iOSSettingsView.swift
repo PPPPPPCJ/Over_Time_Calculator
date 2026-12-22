@@ -4,7 +4,9 @@ import UIKit
 
 struct iOSSettingsView: View {
     @Bindable var vm: iOSViewModel
+    var onPreviewLaunchPoster: (() -> Void)? = nil
 
+    @AppStorage("overtime_show_launch_poster") private var showLaunchPosterEnabled: Bool = true
     @State private var draft: AppSettings = .default
     @State private var presetsText: String = ""
     @State private var syncDraft: GitHubSyncConfig = .default
@@ -139,7 +141,7 @@ struct iOSSettingsView: View {
                     Text("考勤周期与工时规则")
                 }
 
-                // 4. 显示偏好
+                // 4. 显示偏好与开屏海报
                 Section("日历显示与快捷按钮") {
                     Toggle("日历格显示预估金额", isOn: $draft.showMoneyOnCalendar)
                     Toggle("日历格显示班次角标", isOn: $draft.showShiftBadgeOnCalendar)
@@ -150,6 +152,19 @@ struct iOSSettingsView: View {
                         TextField("0.5,1,1.5,2,2.5,3,4,8", text: $presetsText)
                             .keyboardType(.numbersAndPunctuation)
                     }
+                }
+
+                Section {
+                    Toggle("启动显示「大帅，辛苦了」开屏海报", isOn: $showLaunchPosterEnabled)
+                    Button {
+                        onPreviewLaunchPoster?()
+                    } label: {
+                        Label("立即预览开屏海报", systemImage: "sparkles.rectangle.stack")
+                    }
+                } header: {
+                    Text("专属开屏海报")
+                } footer: {
+                    Text("冷启动时短暂展示约 2 秒后自动淡入主界面，轻点屏幕可随时跳过。")
                 }
 
                 Section {

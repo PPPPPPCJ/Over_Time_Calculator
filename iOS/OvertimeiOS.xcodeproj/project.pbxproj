@@ -17,6 +17,7 @@
 		A10000200000000000000007 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A10000100000000000000007 /* Assets.xcassets */; };
 		A10000200000000000000008 /* iOSStatsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000100000000000000009 /* iOSStatsView.swift */; };
 		A10000200000000000000009 /* OvertimeShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000100000000000000010 /* OvertimeShortcuts.swift */; };
+		A10000200000000000000010 /* LaunchPosterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000100000000000000011 /* LaunchPosterView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -31,6 +32,7 @@
 		A10000100000000000000008 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A10000100000000000000009 /* iOSStatsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSStatsView.swift; sourceTree = "<group>"; };
 		A10000100000000000000010 /* OvertimeShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OvertimeShortcuts.swift; sourceTree = "<group>"; };
+		A10000100000000000000011 /* LaunchPosterView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchPosterView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -64,6 +66,7 @@
 				A10000100000000000000006 /* QRScannerView.swift */,
 				A10000100000000000000009 /* iOSStatsView.swift */,
 				A10000100000000000000010 /* OvertimeShortcuts.swift */,
+				A10000100000000000000011 /* LaunchPosterView.swift */,
 				A10000100000000000000007 /* Assets.xcassets */,
 				A10000100000000000000008 /* Info.plist */,
 			);
@@ -162,6 +165,7 @@
 				A10000200000000000000006 /* QRScannerView.swift in Sources */,
 				A10000200000000000000008 /* iOSStatsView.swift in Sources */,
 				A10000200000000000000009 /* OvertimeShortcuts.swift in Sources */,
+				A10000200000000000000010 /* LaunchPosterView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -212,7 +216,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEVELOPMENT_TEAM = S5X6FP3YV8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -222,7 +226,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.4.1;
+				MARKETING_VERSION = 1.4.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.colinpeng.overtimebar.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -238,7 +242,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEVELOPMENT_TEAM = S5X6FP3YV8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -248,7 +252,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.4.1;
+				MARKETING_VERSION = 1.4.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.colinpeng.overtimebar.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
