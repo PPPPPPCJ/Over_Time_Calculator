@@ -93,6 +93,15 @@ button {
   padding: 0;
 }
 
+button:focus:not(:focus-visible) {
+  outline: none;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+
 .hidden {
   display: none !important;
 }
@@ -879,7 +888,7 @@ button {
   border-radius: 9px;
   border: 0.5px solid var(--separator);
   background: var(--bg-tertiary);
-  font-size: 14px;
+  font-size: 16px;
   outline: none;
   -webkit-appearance: none;
 }
@@ -1190,11 +1199,11 @@ button {
 }
 
 .settings-inline-input {
-  width: 116px;
+  width: 120px;
   text-align: right;
   border: none;
   background: transparent;
-  font-size: 14.5px;
+  font-size: 16px;
   font-weight: 600;
   color: var(--blue);
   outline: none;

@@ -500,8 +500,24 @@
     render();
   }
 
-  function downloadFile(content, filename, mimeType) {
+  async function downloadFile(content, filename, mimeType) {
     const blob = new Blob([content], { type: mimeType });
+    // Prefer native iOS Share Sheet (critical for Home Screen standalone PWA on iPhone)
+    try {
+      if (typeof File === "function" && navigator.share && navigator.canShare) {
+        const file = new File([blob], filename, { type: mimeType });
+        if (navigator.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], title: filename });
+          return true;
+        }
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        return false;
+      }
+      // Fall through to standard anchor download if Web Share is unavailable
+    }
+
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -511,22 +527,23 @@
     setTimeout(() => {
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-    }, 300);
+    }, 10000);
+    return true;
   }
 
-  function exportCurrentCSV() {
+  async function exportCurrentCSV() {
     const cyc = currentCycle();
     const csv = C.exportCSV(snapshot.entries, cyc, snapshot.settings, snapshot.cycleRateSnapshots);
     const name = `安心记-${cyc.anchorYear}-${String(cyc.anchorMonth).padStart(2, "0")}.csv`;
-    downloadFile(csv, name, "text/csv;charset=utf-8");
-    showToast(`已导出 ${name}`);
+    const ok = await downloadFile(csv, name, "text/csv;charset=utf-8");
+    if (ok) showToast(`已导出 ${name}`);
   }
 
-  function exportBackupJSON() {
+  async function exportBackupJSON() {
     const json = JSON.stringify(snapshot, null, 2);
     const name = `安心记备份-${ui.todayKey}.json`;
-    downloadFile(json, name, "application/json;charset=utf-8");
-    showToast(`已导出 ${name}`);
+    const ok = await downloadFile(json, name, "application/json;charset=utf-8");
+    if (ok) showToast(`已导出 ${name}`);
   }
 
   // ==================== Rendering ====================
