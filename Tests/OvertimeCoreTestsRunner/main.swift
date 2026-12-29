@@ -388,6 +388,105 @@ do {
     expect(dirFiles.contains(where: { $0.hasPrefix("store.pre-import.") }), "导入前自动留存 pre-import 安全备份文件")
 }
 
+print("▶ Suite 7: 调休班次自动扣减撤销与手动调休保护（防误点丢余额）")
+do {
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("OvertimeCompOffGuard-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let store = OvertimeStore(fileURL: tempDir.appendingPathComponent("store.json"))
+    var compSettings = AppSettings.default
+    compSettings.mode = .compOff
+    compSettings.hoursPerWorkday = 8.0
+    store.updateSettings(compSettings)
+
+    let cycle = DateKeyHelper.cycleRange(anchorYear: 2026, anchorMonth: 12, cycleStartDay: 1)
+
+    // 1. 验收场景 A：已有 10h 调休余额 -> 误点「调休」自动扣 8h 变 2h -> 改回「正常」自动恢复 10h 且不留空记录
+    store.upsertEntry(DailyEntry(dateKey: "2026-12-05", overtimeMinutes: 600, rateType: .weekend))
+    let beforeSum = OvertimeCalculator.summarize(entries: store.snapshot.entries, cycle: cycle, settings: compSettings)
+    expect(beforeSum.allTimeRemainingCompOffMinutes == 600, "初始调休余额为 10h（600m）")
+
+    let misclickStart = DailyEntry(dateKey: "2026-12-08", rateType: .weekday)
+    let toCompOff = misclickStart.transitioningShiftTag(to: .compOffUsed, defaultCompOffMinutes: 480)
+    guard case let .applied(autoEntry, autoFilled, cleared1) = toCompOff else {
+        fatalError("Expected applied outcome for auto-filled comp-off")
+    }
+    expect(autoFilled == 480 && cleared1 == 0 && autoEntry.compOffUsedMinutes == 480 && autoEntry.compOffUsedIsAutoFilled, "误点调休自动填入 8h 并标记为系统自动填入")
+    store.upsertEntry(autoEntry)
+
+    let afterMisclickSum = OvertimeCalculator.summarize(entries: store.snapshot.entries, cycle: cycle, settings: compSettings)
+    expect(afterMisclickSum.allTimeRemainingCompOffMinutes == 120, "误点调休后余额扣减 8h 变为 2h（120m）")
+
+    let revertToNormal = autoEntry.transitioningShiftTag(to: .normal, defaultCompOffMinutes: 480)
+    guard case let .applied(revertedEntry, autoFilled2, cleared2) = revertToNormal else {
+        fatalError("Expected applied outcome when reverting auto-filled comp-off")
+    }
+    expect(autoFilled2 == 0 && cleared2 == 480 && revertedEntry.compOffUsedMinutes == 0 && !revertedEntry.compOffUsedIsAutoFilled && revertedEntry.isEffectivelyEmpty, "改回正常自动撤销 8h 扣减且空记录自动清理")
+    store.upsertEntry(revertedEntry)
+
+    let restoredSum = OvertimeCalculator.summarize(entries: store.snapshot.entries, cycle: cycle, settings: compSettings)
+    expect(restoredSum.allTimeRemainingCompOffMinutes == 600 && store.entry(for: "2026-12-08") == nil, "改回正常后余额完整恢复至 10h（600m）")
+
+    // 2. 验收场景 B：用户手填 3h 调休 -> 标为调休 -> 改回正常时必须触发确认而非直接清空
+    let manualBase = DailyEntry(dateKey: "2026-12-10", rateType: .weekday)
+        .updatingExtras(compOffUsedMinutes: 180, allowance: 0, deduction: 0, note: "上午办事")
+    expect(manualBase.compOffUsedMinutes == 180 && !manualBase.compOffUsedIsAutoFilled, "手动填写 3h 调休标记为手动录入")
+
+    let taggedManual = manualBase.transitioningShiftTag(to: .compOffUsed, defaultCompOffMinutes: 480)
+    guard case let .applied(manualTaggedEntry, autoFilledManual, _) = taggedManual else {
+        fatalError("Expected applied outcome when tagging manual comp-off")
+    }
+    expect(autoFilledManual == 0 && manualTaggedEntry.compOffUsedMinutes == 180 && !manualTaggedEntry.compOffUsedIsAutoFilled, "已有手填 3h 时再点调休不覆盖且保持手动标记")
+
+    let revokeManual = manualTaggedEntry.transitioningShiftTag(to: .normal, defaultCompOffMinutes: 480)
+    expect(revokeManual == .needsManualCompOffConfirmation(targetTag: .normal, manualCompOffMinutes: 180), "撤销手填 3h 的调休班次时要求用户确认防止误删")
+
+    let keptEntry = manualTaggedEntry.resolvingManualCompOffShiftChange(to: .normal, keepManualCompOff: true)
+    expect(keptEntry.shiftTag == .normal && keptEntry.compOffUsedMinutes == 180 && !keptEntry.compOffUsedIsAutoFilled, "确认选择保留时保留 3h 调休扣减")
+
+    let clearedManualEntry = manualTaggedEntry.resolvingManualCompOffShiftChange(to: .normal, keepManualCompOff: false)
+    expect(clearedManualEntry.shiftTag == .normal && clearedManualEntry.compOffUsedMinutes == 0, "确认选择清空时清除 3h 调休扣减")
+
+    // 3. 验收场景 C：先自动填 8h -> 用户手动改成 3h -> 再改回正常时转为手动保护需确认
+    let editedToManual = autoEntry.updatingExtras(compOffUsedMinutes: 180, allowance: 0, deduction: 0, note: "半天调休")
+    expect(editedToManual.compOffUsedMinutes == 180 && !editedToManual.compOffUsedIsAutoFilled, "修改自动填入的 8h 为 3h 后自动升级为手动保护")
+    expect(editedToManual.transitioningShiftTag(to: .normal, defaultCompOffMinutes: 480) == .needsManualCompOffConfirmation(targetTag: .normal, manualCompOffMinutes: 180), "改成 3h 后撤销班次触发确认弹窗")
+
+    // 4. 验收场景 D：先自动填 8h -> 仅加备注未动时长 -> 改回请假仍自动撤销 8h 且保留备注
+    let noteOnlyEntry = autoEntry.updatingExtras(compOffUsedMinutes: 480, allowance: 0, deduction: 0, note: "看牙")
+    expect(noteOnlyEntry.compOffUsedIsAutoFilled && noteOnlyEntry.note == "看牙", "仅补填备注未改时长时保留自动填入标记")
+    guard case let .applied(leaveEntry, _, clearedLeave) = noteOnlyEntry.transitioningShiftTag(to: .leave, defaultCompOffMinutes: 480) else {
+        fatalError("Expected applied outcome when reverting untouched auto comp-off with note")
+    }
+    expect(clearedLeave == 480 && leaveEntry.shiftTag == .leave && leaveEntry.compOffUsedMinutes == 0 && leaveEntry.note == "看牙", "改回请假自动撤销 8h 同时完整保留备注")
+
+    // 5. 验收场景 E：旧版 v1.4.2 存档缺少 compOffUsedIsAutoFilled 字段 -> 默认视为手动保护，不静默删除历史记录
+    let legacyEntryJSON = """
+    {
+      "dateKey": "2026-11-10",
+      "overtimeMinutes": 180,
+      "rateType": "weekday",
+      "shiftTag": "compOffUsed",
+      "compOffUsedMinutes": 210,
+      "crossesMidnight": false,
+      "breakMinutes": 0,
+      "allowance": 0,
+      "deduction": 0,
+      "note": "历史调休",
+      "updatedAt": "2026-11-10T12:00:00Z"
+    }
+    """
+    let decodedLegacy = try OvertimeStore.makeJSONDecoder().decode(DailyEntry.self, from: Data(legacyEntryJSON.utf8))
+    expect(decodedLegacy.compOffUsedMinutes == 210 && !decodedLegacy.compOffUsedIsAutoFilled, "旧版无标记存档解码后默认按手动调休受保护")
+    expect(decodedLegacy.transitioningShiftTag(to: .normal, defaultCompOffMinutes: 480) == .needsManualCompOffConfirmation(targetTag: .normal, manualCompOffMinutes: 210), "旧版历史调休撤销班次时安全弹窗确认不误删")
+
+    // 6. 验收场景 F：批量覆写将自动调休日改回正常时一并清除自动扣减，但不误伤手填调休
+    store.upsertEntry(autoEntry) // 2026-12-08 auto 8h
+    store.upsertEntry(manualTaggedEntry) // 2026-12-10 manual 3h
+    store.batchApply(dateKeys: ["2026-12-08", "2026-12-10"], overtimeMinutes: 120, shiftTag: .normal, overrideRateType: nil, note: "")
+    expect(store.entry(for: "2026-12-08")?.compOffUsedMinutes == 0, "批量覆写改回正常时清除系统自动扣减")
+    expect(store.entry(for: "2026-12-10")?.compOffUsedMinutes == 180, "批量覆写改回正常时保留用户手填的 3h 调休")
+}
+
 print("\n测试汇总：通过 \(passed) 项，失败 \(failed) 项")
 if failed > 0 {
     exit(1)

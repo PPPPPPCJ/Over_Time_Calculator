@@ -120,6 +120,11 @@ public enum DesktopWidgetSize: String, Codable, CaseIterable, Sendable, Identifi
     }
 }
 
+public enum ShiftTagChangeOutcome: Equatable, Sendable {
+    case applied(entry: DailyEntry, autoFilledCompOffMinutes: Int, clearedAutoCompOffMinutes: Int)
+    case needsManualCompOffConfirmation(targetTag: ShiftTag, manualCompOffMinutes: Int)
+}
+
 public struct DailyEntry: Codable, Equatable, Sendable, Identifiable {
     public var id: String { dateKey }
     public var dateKey: String                // YYYY-MM-DD
@@ -127,6 +132,7 @@ public struct DailyEntry: Codable, Equatable, Sendable, Identifiable {
     public var rateType: OvertimeRateType
     public var shiftTag: ShiftTag
     public var compOffUsedMinutes: Int        // 当日请调休消耗的分钟数
+    public var compOffUsedIsAutoFilled: Bool  // true 表示由点击「调休」班次自动填入，改回其他班次时自动撤销
     public var startTime: String?             // 可选 HH:MM
     public var endTime: String?               // 可选 HH:MM
     public var crossesMidnight: Bool
@@ -142,6 +148,7 @@ public struct DailyEntry: Codable, Equatable, Sendable, Identifiable {
         rateType: OvertimeRateType = .weekday,
         shiftTag: ShiftTag = .normal,
         compOffUsedMinutes: Int = 0,
+        compOffUsedIsAutoFilled: Bool = false,
         startTime: String? = nil,
         endTime: String? = nil,
         crossesMidnight: Bool = false,
@@ -156,6 +163,7 @@ public struct DailyEntry: Codable, Equatable, Sendable, Identifiable {
         self.rateType = rateType
         self.shiftTag = shiftTag
         self.compOffUsedMinutes = max(0, compOffUsedMinutes)
+        self.compOffUsedIsAutoFilled = self.compOffUsedMinutes > 0 ? compOffUsedIsAutoFilled : false
         self.startTime = startTime
         self.endTime = endTime
         self.crossesMidnight = crossesMidnight
@@ -164,6 +172,119 @@ public struct DailyEntry: Codable, Equatable, Sendable, Identifiable {
         self.deduction = max(0, deduction)
         self.note = note
         self.updatedAt = updatedAt
+    }
+
+    /// 兼容 v1.0 ~ v1.4.2 旧版 JSON 存档：旧记录缺少 compOffUsedIsAutoFilled 时一律视为手动录入，避免误删有效调休
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let dateKey = try c.decode(String.self, forKey: .dateKey)
+        let overtimeMinutes = try c.decodeIfPresent(Int.self, forKey: .overtimeMinutes) ?? 0
+        let rateType = try c.decodeIfPresent(OvertimeRateType.self, forKey: .rateType) ?? .weekday
+        let shiftTag = try c.decodeIfPresent(ShiftTag.self, forKey: .shiftTag) ?? .normal
+        let compOffUsedMinutes = try c.decodeIfPresent(Int.self, forKey: .compOffUsedMinutes) ?? 0
+        let compOffUsedIsAutoFilled = try c.decodeIfPresent(Bool.self, forKey: .compOffUsedIsAutoFilled) ?? false
+        let startTime = try c.decodeIfPresent(String.self, forKey: .startTime)
+        let endTime = try c.decodeIfPresent(String.self, forKey: .endTime)
+        let crossesMidnight = try c.decodeIfPresent(Bool.self, forKey: .crossesMidnight) ?? false
+        let breakMinutes = try c.decodeIfPresent(Int.self, forKey: .breakMinutes) ?? 0
+        let allowance = try c.decodeIfPresent(Double.self, forKey: .allowance) ?? 0
+        let deduction = try c.decodeIfPresent(Double.self, forKey: .deduction) ?? 0
+        let note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        let updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+
+        self.init(
+            dateKey: dateKey,
+            overtimeMinutes: overtimeMinutes,
+            rateType: rateType,
+            shiftTag: shiftTag,
+            compOffUsedMinutes: compOffUsedMinutes,
+            compOffUsedIsAutoFilled: compOffUsedIsAutoFilled,
+            startTime: startTime,
+            endTime: endTime,
+            crossesMidnight: crossesMidnight,
+            breakMinutes: breakMinutes,
+            allowance: allowance,
+            deduction: deduction,
+            note: note,
+            updatedAt: updatedAt
+        )
+    }
+
+    /// 切换班次标签时的纯领域状态流转：
+    /// - 切到「调休」且当前调休扣减为 0 时，自动按每日标准工时填入并标记为系统自动填入；
+    /// - 从「调休」切回其他班次时，若为系统自动填入则直接撤销扣减，若为用户手动填入则返回待确认结果防止误删。
+    public func transitioningShiftTag(to newTag: ShiftTag, defaultCompOffMinutes: Int) -> ShiftTagChangeOutcome {
+        guard newTag != shiftTag else {
+            return .applied(entry: self, autoFilledCompOffMinutes: 0, clearedAutoCompOffMinutes: 0)
+        }
+
+        if newTag == .compOffUsed {
+            var next = self
+            next.shiftTag = .compOffUsed
+            let autoMinutes = max(0, defaultCompOffMinutes)
+            if next.compOffUsedMinutes == 0 && autoMinutes > 0 {
+                next.compOffUsedMinutes = autoMinutes
+                next.compOffUsedIsAutoFilled = true
+                return .applied(entry: next, autoFilledCompOffMinutes: autoMinutes, clearedAutoCompOffMinutes: 0)
+            }
+            return .applied(entry: next, autoFilledCompOffMinutes: 0, clearedAutoCompOffMinutes: 0)
+        }
+
+        if shiftTag == .compOffUsed && compOffUsedMinutes > 0 {
+            if compOffUsedIsAutoFilled {
+                var next = self
+                let cleared = next.compOffUsedMinutes
+                next.shiftTag = newTag
+                next.compOffUsedMinutes = 0
+                next.compOffUsedIsAutoFilled = false
+                return .applied(entry: next, autoFilledCompOffMinutes: 0, clearedAutoCompOffMinutes: cleared)
+            } else {
+                return .needsManualCompOffConfirmation(targetTag: newTag, manualCompOffMinutes: compOffUsedMinutes)
+            }
+        }
+
+        var next = self
+        next.shiftTag = newTag
+        if next.compOffUsedMinutes == 0 {
+            next.compOffUsedIsAutoFilled = false
+        }
+        return .applied(entry: next, autoFilledCompOffMinutes: 0, clearedAutoCompOffMinutes: 0)
+    }
+
+    /// 用户在确认弹窗中选择「保留」或「清空」手动调休时长后，应用最终班次切换结果
+    public func resolvingManualCompOffShiftChange(to newTag: ShiftTag, keepManualCompOff: Bool) -> DailyEntry {
+        var next = self
+        next.shiftTag = newTag
+        next.compOffUsedIsAutoFilled = false
+        if !keepManualCompOff {
+            next.compOffUsedMinutes = 0
+        }
+        return next
+    }
+
+    /// 更新当日详情（调休时长/补贴/扣款/备注）：
+    /// 若用户修改了调休时长，则明确标记为手动录入；若仅修改备注/补贴/扣款而未改动调休时长，保留原有来源标记。
+    public func updatingExtras(
+        compOffUsedMinutes newCompOffMinutes: Int,
+        allowance: Double,
+        deduction: Double,
+        note: String
+    ) -> DailyEntry {
+        let clampedCompOff = max(0, newCompOffMinutes)
+        var next = self
+        if clampedCompOff == 0 {
+            next.compOffUsedMinutes = 0
+            next.compOffUsedIsAutoFilled = false
+        } else if clampedCompOff != self.compOffUsedMinutes {
+            next.compOffUsedMinutes = clampedCompOff
+            next.compOffUsedIsAutoFilled = false
+        } else {
+            next.compOffUsedMinutes = clampedCompOff
+        }
+        next.allowance = max(0, allowance)
+        next.deduction = max(0, deduction)
+        next.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        return next
     }
 
     public var isEffectivelyEmpty: Bool {

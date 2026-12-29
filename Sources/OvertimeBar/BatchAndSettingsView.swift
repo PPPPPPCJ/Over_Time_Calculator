@@ -345,7 +345,7 @@ struct SettingsPanelView: View {
                         HStack(spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("GitHub 用户名").font(.system(size: 10.5)).foregroundStyle(.secondary)
-                                TextField("如 PPPPPPCJ", text: $syncDraft.owner)
+                                TextField("如 your-github-id", text: $syncDraft.owner)
                                     .textFieldStyle(.roundedBorder)
                                     .font(.system(size: 12, design: .monospaced))
                             }

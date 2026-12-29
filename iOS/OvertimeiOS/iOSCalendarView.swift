@@ -680,6 +680,33 @@ private struct iOSQuickDayEditor: View {
         .onChange(of: vm.selectedDateKey) { _, _ in
             syncFields(from: vm.selectedEntry)
         }
+        .onChange(of: vm.selectedEntry) { _, updated in
+            syncFields(from: updated)
+        }
+        .alert(
+            "保留已填的 \(OvertimeCalculator.formatHours(vm.pendingCompOffShiftPrompt?.manualCompOffMinutes ?? 0))h 调休扣减吗？",
+            isPresented: Binding(
+                get: { vm.pendingCompOffShiftPrompt != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        vm.cancelPendingCompOffShiftPrompt()
+                    }
+                }
+            ),
+            presenting: vm.pendingCompOffShiftPrompt
+        ) { prompt in
+            Button("保留 \(OvertimeCalculator.formatHours(prompt.manualCompOffMinutes))h 调休") {
+                vm.resolvePendingCompOffShiftPrompt(prompt, keepManualCompOff: true)
+            }
+            Button("一并清空调休", role: .destructive) {
+                vm.resolvePendingCompOffShiftPrompt(prompt, keepManualCompOff: false)
+            }
+            Button("取消", role: .cancel) {
+                vm.cancelPendingCompOffShiftPrompt()
+            }
+        } message: { prompt in
+            Text("该日期的 \(OvertimeCalculator.formatHours(prompt.manualCompOffMinutes)) 小时调休为手动填写。将班次改为「\(prompt.targetTag.label)」时，是否保留这笔调休扣减？")
+        }
     }
 
     private func syncFields(from entry: DailyEntry) {

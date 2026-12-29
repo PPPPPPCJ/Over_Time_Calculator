@@ -7,6 +7,7 @@ struct iOSSettingsView: View {
     var onPreviewLaunchPoster: (() -> Void)? = nil
 
     @AppStorage("overtime_show_launch_poster") private var showLaunchPosterEnabled: Bool = true
+    @AppStorage("overtime_launch_poster_name") private var launchPosterName: String = "大帅"
     @State private var draft: AppSettings = .default
     @State private var presetsText: String = ""
     @State private var syncDraft: GitHubSyncConfig = .default
@@ -41,7 +42,7 @@ struct iOSSettingsView: View {
                     }
 
                     DisclosureGroup("手动配置仓库与 Token", isExpanded: $showManualSyncFields) {
-                        TextField("GitHub 用户名（如 PPPPPPCJ）", text: $syncDraft.owner)
+                        TextField("GitHub 用户名（如 your-github-id）", text: $syncDraft.owner)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                         TextField("私有数据仓库名", text: $syncDraft.repo)
@@ -155,7 +156,13 @@ struct iOSSettingsView: View {
                 }
 
                 Section {
-                    Toggle("启动显示「大帅，辛苦了」开屏海报", isOn: $showLaunchPosterEnabled)
+                    Toggle("启动显示开屏暖心海报", isOn: $showLaunchPosterEnabled)
+                    HStack {
+                        Text("开屏昵称")
+                        Spacer()
+                        TextField("留空显示「今天也辛苦了」", text: $launchPosterName)
+                            .multilineTextAlignment(.trailing)
+                    }
                     Button {
                         onPreviewLaunchPoster?()
                     } label: {

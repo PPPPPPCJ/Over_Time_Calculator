@@ -11,6 +11,12 @@ enum iOSTab: Hashable {
     case settings
 }
 
+struct iOSPendingCompOffShiftPrompt: Equatable, Sendable {
+    let dateKey: String
+    let targetTag: ShiftTag
+    let manualCompOffMinutes: Int
+}
+
 @MainActor
 @Observable
 final class iOSViewModel {
@@ -32,6 +38,7 @@ final class iOSViewModel {
     var now: Date = Date()
     var toastMessage: String?
     var toastIsError: Bool = false
+    var pendingCompOffShiftPrompt: iOSPendingCompOffShiftPrompt?
 
     var syncConfig: GitHubSyncConfig
     var isSyncing: Bool = false
@@ -300,14 +307,52 @@ final class iOSViewModel {
     }
 
     func setShiftTag(_ tag: ShiftTag) {
-        var entry = selectedEntry
-        entry.shiftTag = tag
-        if tag == .compOffUsed && entry.compOffUsedMinutes == 0 {
-            entry.compOffUsedMinutes = Int((settings.hoursPerWorkday * 60.0).rounded())
+        let current = selectedEntry
+        let defaultCompOffMinutes = Int((effectiveCycleSettings.hoursPerWorkday * 60.0).rounded())
+        switch current.transitioningShiftTag(to: tag, defaultCompOffMinutes: defaultCompOffMinutes) {
+        case let .applied(updated, autoFilled, cleared):
+            guard updated != current else { return }
+            store.upsertEntry(updated)
+            syncFromStore(triggerCloudSync: true)
+            hapticLight()
+            if autoFilled > 0 {
+                showToast("已记调休，自动扣减 \(OvertimeCalculator.formatHours(autoFilled))h（改回其他班次将自动撤销）")
+            } else if cleared > 0 {
+                showToast("已改回「\(tag.label)」，自动撤销 \(OvertimeCalculator.formatHours(cleared))h 调休扣减")
+            }
+        case let .needsManualCompOffConfirmation(targetTag, manualMinutes):
+            hapticLight()
+            pendingCompOffShiftPrompt = iOSPendingCompOffShiftPrompt(
+                dateKey: current.dateKey,
+                targetTag: targetTag,
+                manualCompOffMinutes: manualMinutes
+            )
         }
-        store.upsertEntry(entry)
+    }
+
+    func resolvePendingCompOffShiftPrompt(_ prompt: iOSPendingCompOffShiftPrompt, keepManualCompOff: Bool) {
+        pendingCompOffShiftPrompt = nil
+        let existing = entries[prompt.dateKey] ?? DailyEntry(
+            dateKey: prompt.dateKey,
+            rateType: DateKeyHelper.defaultRateType(forDateKey: prompt.dateKey)
+        )
+        let updated = existing.resolvingManualCompOffShiftChange(
+            to: prompt.targetTag,
+            keepManualCompOff: keepManualCompOff
+        )
+        store.upsertEntry(updated)
         syncFromStore(triggerCloudSync: true)
-        hapticLight()
+        hapticSuccess()
+        let hoursStr = OvertimeCalculator.formatHours(prompt.manualCompOffMinutes)
+        if keepManualCompOff {
+            showToast("已改为「\(prompt.targetTag.label)」，保留 \(hoursStr)h 调休扣减")
+        } else {
+            showToast("已改为「\(prompt.targetTag.label)」，并清空 \(hoursStr)h 调休扣减")
+        }
+    }
+
+    func cancelPendingCompOffShiftPrompt() {
+        pendingCompOffShiftPrompt = nil
     }
 
     func applyTimeRange(start: String, end: String, breakMinutes: Int) {
@@ -334,12 +379,14 @@ final class iOSViewModel {
     }
 
     func updateExtras(compOffUsedHours: Double, allowance: Double, deduction: Double, note: String) {
-        var entry = selectedEntry
-        entry.compOffUsedMinutes = max(0, Int((compOffUsedHours * 60.0).rounded()))
-        entry.allowance = max(0, allowance)
-        entry.deduction = max(0, deduction)
-        entry.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        store.upsertEntry(entry)
+        let newCompOffMinutes = max(0, Int((compOffUsedHours * 60.0).rounded()))
+        let updated = selectedEntry.updatingExtras(
+            compOffUsedMinutes: newCompOffMinutes,
+            allowance: allowance,
+            deduction: deduction,
+            note: note
+        )
+        store.upsertEntry(updated)
         syncFromStore(triggerCloudSync: true)
         hapticSuccess()
         showToast("已更新当日详情")

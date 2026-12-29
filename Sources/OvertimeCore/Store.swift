@@ -119,6 +119,10 @@ public final class OvertimeStore: @unchecked Sendable {
                 rateType: DateKeyHelper.defaultRateType(forDateKey: key)
             )
             current.overtimeMinutes = max(0, overtimeMinutes)
+            if current.shiftTag == .compOffUsed && shiftTag != .compOffUsed && current.compOffUsedIsAutoFilled {
+                current.compOffUsedMinutes = 0
+                current.compOffUsedIsAutoFilled = false
+            }
             current.shiftTag = shiftTag
             current.rateType = overrideRateType ?? DateKeyHelper.defaultRateType(forDateKey: key)
             if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

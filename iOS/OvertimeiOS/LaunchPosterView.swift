@@ -4,6 +4,7 @@ struct LaunchPosterView: View {
     let isPreview: Bool
     let onDismiss: () -> Void
 
+    @AppStorage("overtime_launch_poster_name") private var posterNickname: String = "大帅"
     @State private var bgSettled: Bool = false
     @State private var textVisible: Bool = false
     @State private var footerVisible: Bool = false
@@ -11,6 +12,11 @@ struct LaunchPosterView: View {
 
     private var autoDismissSeconds: Double {
         isPreview ? 3.2 : 2.0
+    }
+
+    private var heroTitle: String {
+        let trimmed = posterNickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "今天也辛苦了" : "\(trimmed)，辛苦了"
     }
 
     var body: some View {
@@ -49,7 +55,7 @@ struct LaunchPosterView: View {
                 }
                 .opacity(textVisible ? 0.92 : 0)
 
-                Text("大帅，辛苦了")
+                Text(heroTitle)
                     .font(.system(size: 38, weight: .bold, design: .rounded))
                     .tracking(4)
                     .foregroundStyle(
@@ -130,7 +136,7 @@ struct LaunchPosterView: View {
         }
         .statusBarHidden(true)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("大帅，辛苦了，\(greeting)")
+        .accessibilityLabel("\(heroTitle)，\(greeting)")
         .accessibilityHint("轻点任意位置跳过开屏海报")
         .onAppear {
             withAnimation(.easeOut(duration: 2.1)) {

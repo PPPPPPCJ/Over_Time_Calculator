@@ -8,7 +8,7 @@
 // ============================================================================
 
 const CONFIG = {
-  owner: "YOUR_GITHUB_USERNAME",       // 例如: "PPPPPPCJ"
+  owner: "YOUR_GITHUB_USERNAME",       // 例如: "your-github-id"
   repo: "Over_Time_Calculator_Data",   // 你的私有数据仓库名
   branch: "main",
   filePath: "store.json",
