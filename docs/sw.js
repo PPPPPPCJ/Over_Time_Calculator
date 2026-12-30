@@ -1,9 +1,10 @@
-const CACHE_NAME = "overtimebar-pwa-v1.4.5";
+const CACHE_NAME = "overtimebar-pwa-v1.5.0";
 const CORE_ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./core.js",
+  "./importer.js",
   "./app.js",
   "./manifest.webmanifest",
   "./assets/apple-touch-icon-180.png",

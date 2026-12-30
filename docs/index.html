@@ -8,9 +8,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="安心记加班" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F2F2F7" />
-  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta id="meta-theme-color" name="theme-color" content="#070B1C" />
   <meta name="format-detection" content="telephone=no" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon-180.png" />
@@ -121,8 +120,11 @@
 
   <!-- Hidden File Input for JSON Import -->
   <input id="json-import-input" type="file" accept=".json,application/json" style="display:none" />
+  <!-- Hidden File Input for Excel / CSV Smart Import -->
+  <input id="smart-import-file" type="file" accept=".xlsx,.csv,.tsv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,text/plain" style="display:none" />
 
   <script src="./core.js"></script>
+  <script src="./importer.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

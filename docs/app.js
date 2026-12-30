@@ -2,6 +2,7 @@
   "use strict";
 
   const C = window.OvertimeCore;
+  const Importer = window.OvertimeImporter;
   const STORE_KEY = "overtimebar_pwa_store_v1";
   const PREFS_KEY = "overtimebar_pwa_prefs_v1";
   const SYNC_KEY = "overtimebar_pwa_sync_v1";
@@ -63,6 +64,15 @@
     batchShiftTag: "normal",
     batchRateMode: 0,
     batchNote: "",
+    batchSubMode: "calendar", // "calendar" | "smartImport"
+    importYearMonth: `${initAnchor.year}-${String(initAnchor.month).padStart(2, "0")}`,
+    importRawText: "",
+    importFileName: "",
+    importParsedItems: [],
+    importSelectedKeys: new Set(),
+    importIgnoredCount: 0,
+    importConflictMode: "skipExisting", // "skipExisting" | "overwrite" | "accumulate"
+    posterVisible: false,
     settingsDraft: null,
     isSyncing: false,
     lastSyncError: null,
@@ -181,6 +191,17 @@
     return "夜色渐浓，每一分辛苦都值得被记住";
   }
 
+  function syncThemeColorMeta() {
+    const meta = document.getElementById("meta-theme-color");
+    if (!meta) return;
+    if (ui.posterVisible) {
+      meta.setAttribute("content", "#070B1C");
+      return;
+    }
+    const isDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    meta.setAttribute("content", isDark ? "#101012" : "#1256D0");
+  }
+
   function showLaunchPoster(isPreview = false) {
     const poster = document.getElementById("launch-poster");
     const titleEl = document.getElementById("poster-title");
@@ -193,6 +214,8 @@
     greetingEl.textContent = warmGreeting(new Date());
     skipEl.textContent = isPreview ? "轻点屏幕返回设置" : "轻点屏幕跳过";
 
+    ui.posterVisible = true;
+    syncThemeColorMeta();
     clearTimeout(ui.posterTimer);
     poster.classList.remove("hidden", "fading", "settled");
     requestAnimationFrame(() => {
@@ -205,6 +228,8 @@
       if (poster.classList.contains("fading") || poster.classList.contains("hidden")) return;
       clearTimeout(ui.posterTimer);
       poster.classList.add("fading");
+      ui.posterVisible = false;
+      syncThemeColorMeta();
       setTimeout(() => {
         poster.classList.add("hidden");
         poster.classList.remove("fading", "settled");
@@ -1158,9 +1183,38 @@
     document.getElementById("btn-stats-csv")?.addEventListener("click", exportCurrentCSV);
   }
 
-  // -------------------- TAB 3: BATCH --------------------
+  // -------------------- TAB 3: BATCH & SMART IMPORT --------------------
+  function getImportYearMonthParts() {
+    const m = /^(\d{4})-(\d{2})$/.exec(ui.importYearMonth || "");
+    if (m) return { defaultYear: Number(m[1]), defaultMonth: Number(m[2]) };
+    return { defaultYear: ui.anchorYear, defaultMonth: ui.anchorMonth };
+  }
+
+  function applyParsedImportResult(result, sourceLabel) {
+    ui.importParsedItems = result.items || [];
+    ui.importSelectedKeys = new Set(ui.importParsedItems.map((it) => it.dateKey));
+    ui.importIgnoredCount = (result.ignored || []).length;
+    if (ui.importParsedItems.length === 0) {
+      showToast(`${sourceLabel}未识别到有效的「日期 + 工时」记录，请检查格式`, true);
+    } else {
+      showToast(`已从${sourceLabel}识别出 ${ui.importParsedItems.length} 天记录，请确认后一键导入`);
+    }
+    render();
+  }
+
   function renderBatchTab(container) {
     const cyc = currentCycle();
+    const modeSwitcherHtml = `
+      <div class="segmented">
+        <button class="seg-btn ${ui.batchSubMode === "smartImport" ? "active" : ""}" data-batchmode="smartImport" type="button">✨ Excel / 文本智能导入</button>
+        <button class="seg-btn ${ui.batchSubMode === "calendar" ? "active" : ""}" data-batchmode="calendar" type="button">📅 日历多选批量</button>
+      </div>`;
+
+    if (ui.batchSubMode === "smartImport") {
+      renderSmartImportView(container, modeSwitcherHtml);
+      return;
+    }
+
     const grid = C.calendarGridDays(cyc);
 
     const gridHtml = grid
@@ -1173,6 +1227,7 @@
       .join("");
 
     container.innerHTML = `
+      ${modeSwitcherHtml}
       <div class="batch-toolbar">
         <button id="btn-pick-weekdays" class="btn-secondary" type="button">全选工作日</button>
         <button id="btn-pick-weekends" class="btn-secondary" type="button">全选周末</button>
@@ -1231,6 +1286,16 @@
         </button>
       </section>
     `;
+
+    container.querySelectorAll("[data-batchmode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ui.batchSubMode = btn.dataset.batchmode;
+        if (ui.batchSubMode === "smartImport" && !ui.importYearMonth) {
+          ui.importYearMonth = `${ui.anchorYear}-${String(ui.anchorMonth).padStart(2, "0")}`;
+        }
+        render();
+      });
+    });
 
     document.getElementById("btn-pick-weekdays")?.addEventListener("click", () => {
       ui.batchSelectedKeys = new Set(
@@ -1313,6 +1378,206 @@
       ui.tab = "calendar";
       showToast(`已批量更新 ${keys.length} 天记录`);
       render();
+    });
+  }
+
+  function renderSmartImportView(container, modeSwitcherHtml) {
+    const items = ui.importParsedItems;
+    const selectedItems = items.filter((it) => ui.importSelectedKeys.has(it.dateKey));
+    const totalOtMin = selectedItems.reduce((acc, it) => acc + (it.overtimeMinutes || 0), 0);
+    const totalCompMin = selectedItems.reduce((acc, it) => acc + (it.compOffUsedMinutes || 0), 0);
+    const conflictCount = selectedItems.filter(
+      (it) => snapshot.entries[it.dateKey] && !C.isEffectivelyEmpty(snapshot.entries[it.dateKey])
+    ).length;
+    const canCloudSync = syncConfig.enabled && isSyncConfigured();
+
+    const previewHtml = items.length
+      ? `
+      <section class="card" style="display:flex;flex-direction:column;gap:10px">
+        <div class="import-summary-bar">
+          <span>已选 ${selectedItems.length} / ${items.length} 天 · 加班 ${C.formatHours(totalOtMin)}h${totalCompMin > 0 ? ` · 调休 ${C.formatHours(totalCompMin)}h` : ""}</span>
+          <button id="btn-import-toggle-all" type="button" style="color:var(--blue);font-size:12px;font-weight:700">${selectedItems.length === items.length ? "全不选" : "全选"}</button>
+        </div>
+        ${ui.importIgnoredCount > 0 ? `<div style="font-size:11.5px;color:var(--text-secondary)">已自动跳过 ${ui.importIgnoredCount} 行表头或非记录文本</div>` : ""}
+        <div class="import-preview-list">
+          ${items
+            .map((it) => {
+              const checked = ui.importSelectedKeys.has(it.dateKey);
+              const dt = C.parseDateKey(it.dateKey) || new Date();
+              const wd = C.weekdayChineseLabel(dt);
+              const exists = snapshot.entries[it.dateKey] && !C.isEffectivelyEmpty(snapshot.entries[it.dateKey]);
+              const rateShort = C.RATE_TYPES[it.rateType]?.shortLabel || "平时";
+              const subParts = [];
+              if (it.startTime && it.endTime) subParts.push(`${it.startTime}-${it.endTime}${it.crossesMidnight ? "(跨夜)" : ""}`);
+              if (it.shiftTag !== "normal") subParts.push(C.SHIFT_TAG_MAP[it.shiftTag]?.label || "");
+              if (it.note) subParts.push(it.note);
+              return `<label class="import-preview-row">
+                <input type="checkbox" data-impkey="${it.dateKey}" ${checked ? "checked" : ""} />
+                <div class="import-preview-main">
+                  <div class="import-preview-top">
+                    <span class="mono-num">${it.dateKey} ${wd} <span style="font-size:11px;font-weight:600;color:var(--text-secondary)">${rateShort}</span> ${exists ? `<span class="conflict-tag">已有记录</span>` : ""}</span>
+                    <span class="mono-num">
+                      ${it.overtimeMinutes > 0 ? `<span class="c-blue">+${C.formatHours(it.overtimeMinutes)}h</span>` : ""}
+                      ${it.compOffUsedMinutes > 0 ? `<span class="c-purple"> 调休-${C.formatHours(it.compOffUsedMinutes)}h</span>` : ""}
+                    </span>
+                  </div>
+                  ${subParts.length ? `<div class="import-preview-sub">${escapeHtml(subParts.join(" · "))}</div>` : ""}
+                </div>
+              </label>`;
+            })
+            .join("")}
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="sel-imp-conflict">遇到已有记录的日期怎么处理？${conflictCount > 0 ? `（当前有 ${conflictCount} 天重叠）` : ""}</label>
+          <select id="sel-imp-conflict" class="ios-select">
+            <option value="skipExisting" ${ui.importConflictMode === "skipExisting" ? "selected" : ""}>仅补空白日期（不覆盖已有记录，最安全）</option>
+            <option value="overwrite" ${ui.importConflictMode === "overwrite" ? "selected" : ""}>覆盖同日记录（以本次导入为准）</option>
+            <option value="accumulate" ${ui.importConflictMode === "accumulate" ? "selected" : ""}>累加到同日工时</option>
+          </select>
+        </div>
+
+        <button id="btn-confirm-smart-import" class="btn-primary full" type="button" ${selectedItems.length === 0 ? "disabled" : ""}>
+          ${canCloudSync ? `一键导入并云同步（${selectedItems.length} 天）` : `一键导入入账（${selectedItems.length} 天）`}
+        </button>
+      </section>`
+      : "";
+
+    container.innerHTML = `
+      ${modeSwitcherHtml}
+
+      <section class="card" style="display:flex;flex-direction:column;gap:11px">
+        <div class="stat-header" style="margin-bottom:0">
+          <div>
+            <div class="stat-title">Excel 表格 / 文本一键识别</div>
+            <div class="stat-sub">纯本地离线解析 · 支持 .xlsx / .csv / 直接粘贴文字</div>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="inp-imp-ym">缺省年月（如只写「3号 2.5h」时自动归属到该月）</label>
+          <input id="inp-imp-ym" class="ios-input" type="month" value="${escapeHtml(ui.importYearMonth)}" />
+        </div>
+
+        <div class="import-drop-row">
+          <button id="btn-pick-excel" class="btn-primary" style="flex:1" type="button">📄 上传 Excel / CSV</button>
+          <button id="btn-fill-sample" class="btn-secondary" type="button">✨ 填入示例</button>
+          <button id="btn-clear-import" class="btn-secondary" type="button">清空</button>
+        </div>
+        ${ui.importFileName ? `<div style="font-size:12px;color:var(--green);font-weight:600">已读取文件：${escapeHtml(ui.importFileName)}</div>` : ""}
+
+        <div class="field-group">
+          <label class="field-label" for="txt-smart-import">或直接粘贴一段加班文字 / Excel 复制内容</label>
+          <textarea id="txt-smart-import" class="ios-textarea" placeholder="支持多种写法，例如：&#10;12月2日 2.5h&#10;5号 加班3小时 项目发版&#10;8号 19:00-22:30&#10;10号 调休4h，12号 2h、15号 3.5h">${escapeHtml(ui.importRawText)}</textarea>
+        </div>
+
+        <button id="btn-parse-text" class="btn-primary full" type="button">🔍 智能识别预览</button>
+      </section>
+
+      ${previewHtml}
+    `;
+
+    container.querySelectorAll("[data-batchmode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ui.batchSubMode = btn.dataset.batchmode;
+        render();
+      });
+    });
+
+    document.getElementById("inp-imp-ym")?.addEventListener("change", (e) => {
+      ui.importYearMonth = e.target.value || `${ui.anchorYear}-${String(ui.anchorMonth).padStart(2, "0")}`;
+    });
+
+    document.getElementById("btn-pick-excel")?.addEventListener("click", () => {
+      document.getElementById("smart-import-file")?.click();
+    });
+
+    document.getElementById("btn-fill-sample")?.addEventListener("click", () => {
+      const { defaultMonth } = getImportYearMonthParts();
+      ui.importFileName = "";
+      ui.importRawText = `${defaultMonth}月2日 2.5h 项目联调\n5号 加班3小时\n8号 19:00-22:30 夜班\n10号 调休4h\n12号 2h、15号 3.5h 版本上线`;
+      const res = Importer.parseFreeText(ui.importRawText, getImportYearMonthParts());
+      applyParsedImportResult(res, "示例文本");
+    });
+
+    document.getElementById("btn-clear-import")?.addEventListener("click", () => {
+      ui.importRawText = "";
+      ui.importFileName = "";
+      ui.importParsedItems = [];
+      ui.importSelectedKeys.clear();
+      ui.importIgnoredCount = 0;
+      render();
+    });
+
+    document.getElementById("txt-smart-import")?.addEventListener("input", (e) => {
+      ui.importRawText = e.target.value;
+    });
+
+    document.getElementById("btn-parse-text")?.addEventListener("click", () => {
+      const raw = (document.getElementById("txt-smart-import")?.value || "").trim();
+      ui.importRawText = raw;
+      if (!raw) {
+        showToast("请先粘贴文字记录，或点上方按钮上传 Excel / CSV", true);
+        return;
+      }
+      const res = Importer.parseFreeText(raw, getImportYearMonthParts());
+      applyParsedImportResult(res, "粘贴文本");
+    });
+
+    document.getElementById("btn-import-toggle-all")?.addEventListener("click", () => {
+      if (selectedItems.length === items.length) {
+        ui.importSelectedKeys.clear();
+      } else {
+        ui.importSelectedKeys = new Set(items.map((it) => it.dateKey));
+      }
+      render();
+    });
+
+    container.querySelectorAll("input[data-impkey]").forEach((cb) => {
+      cb.addEventListener("change", (e) => {
+        const k = e.target.dataset.impkey;
+        if (e.target.checked) ui.importSelectedKeys.add(k);
+        else ui.importSelectedKeys.delete(k);
+        render();
+      });
+    });
+
+    document.getElementById("sel-imp-conflict")?.addEventListener("change", (e) => {
+      ui.importConflictMode = e.target.value;
+    });
+
+    document.getElementById("btn-confirm-smart-import")?.addEventListener("click", async () => {
+      const chosen = ui.importParsedItems.filter((it) => ui.importSelectedKeys.has(it.dateKey));
+      if (!chosen.length) return;
+      const res = Importer.applyImportedItems(snapshot, chosen, ui.importConflictMode);
+      persistSnapshot(true);
+
+      // Jump calendar to the latest imported month so user sees imported entries immediately
+      const lastKey = chosen[chosen.length - 1].dateKey;
+      const lastDt = C.parseDateKey(lastKey);
+      if (lastDt) {
+        const a = C.anchorYearMonth(lastDt, snapshot.settings.cycleStartDay);
+        ui.anchorYear = a.year;
+        ui.anchorMonth = a.month;
+        ui.selectedDateKey = lastKey;
+      }
+
+      ui.importParsedItems = [];
+      ui.importSelectedKeys.clear();
+      ui.importIgnoredCount = 0;
+      ui.importFileName = "";
+      ui.tab = "calendar";
+
+      const parts = [];
+      if (res.addedCount > 0) parts.push(`新增 ${res.addedCount} 天`);
+      if (res.updatedCount > 0) parts.push(`更新 ${res.updatedCount} 天`);
+      if (res.skippedCount > 0) parts.push(`跳过已有 ${res.skippedCount} 天`);
+      showToast(parts.length ? `导入完成：${parts.join("，")}` : "未产生新变更");
+      render();
+
+      if (canCloudSync && (res.addedCount > 0 || res.updatedCount > 0)) {
+        await runCloudSync(false);
+      }
     });
   }
 
@@ -1512,6 +1777,10 @@
 
       <div class="settings-group-title">数据导出与安全备份（兼容 Mac 版）</div>
       <div class="settings-card">
+        <button id="btn-goto-smart-import" class="settings-action-row" type="button">
+          <span>✨ 智能导入 Excel / 粘贴文本入账</span>
+          <span style="color:var(--text-tertiary)">›</span>
+        </button>
         <button id="btn-export-csv" class="settings-action-row" type="button">
           <span>📊 导出本周期 CSV 对账单</span>
           <span style="color:var(--text-tertiary)">›</span>
@@ -1602,6 +1871,13 @@
       render();
     });
 
+    document.getElementById("btn-goto-smart-import")?.addEventListener("click", () => {
+      ui.batchSubMode = "smartImport";
+      ui.importYearMonth = `${ui.anchorYear}-${String(ui.anchorMonth).padStart(2, "0")}`;
+      ui.tab = "batch";
+      render();
+      window.scrollTo({ top: 0, behavior: "instant" });
+    });
     document.getElementById("btn-export-csv")?.addEventListener("click", exportCurrentCSV);
     document.getElementById("btn-export-json")?.addEventListener("click", exportBackupJSON);
     document.getElementById("btn-import-json")?.addEventListener("click", () => {
@@ -1727,6 +2003,24 @@
     }
   });
 
+  document.getElementById("smart-import-file")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const res = await Importer.parseUploadedFile(file.name, buf, getImportYearMonthParts());
+      ui.importFileName = file.name;
+      applyParsedImportResult(res, `文件「${file.name}」`);
+    } catch (err) {
+      showToast(err.message || "解析文件失败", true);
+    }
+  });
+
+  if (window.matchMedia) {
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", syncThemeColorMeta);
+  }
+
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
       refreshCurrentDayIfNeeded();
@@ -1750,5 +2044,7 @@
   render();
   if (prefs.showLaunchPoster) {
     showLaunchPoster(false);
+  } else {
+    syncThemeColorMeta();
   }
 })();

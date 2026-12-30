@@ -4,7 +4,11 @@
   --bg-tertiary: #f4f5f8;
   --bg-fill: rgba(120, 120, 128, 0.12);
   --bg-fill-strong: rgba(120, 120, 128, 0.2);
-  --nav-bg: rgba(242, 242, 247, 0.84);
+  --nav-bg: linear-gradient(180deg, #1256d0 0%, #0a74f6 100%);
+  --nav-fg: #ffffff;
+  --nav-fg-muted: rgba(255, 255, 255, 0.86);
+  --nav-btn-hover: rgba(255, 255, 255, 0.18);
+  --nav-border: rgba(255, 255, 255, 0.16);
   --tab-bg: rgba(249, 249, 251, 0.88);
   --separator: rgba(60, 60, 67, 0.14);
   --border-subtle: rgba(60, 60, 67, 0.08);
@@ -41,7 +45,11 @@
     --bg-tertiary: #2c2c2e;
     --bg-fill: rgba(120, 120, 128, 0.24);
     --bg-fill-strong: rgba(120, 120, 128, 0.36);
-    --nav-bg: rgba(16, 16, 18, 0.84);
+    --nav-bg: rgba(16, 16, 18, 0.88);
+    --nav-fg: #f5f5f7;
+    --nav-fg-muted: rgba(245, 245, 247, 0.72);
+    --nav-btn-hover: rgba(255, 255, 255, 0.12);
+    --nav-border: rgba(255, 255, 255, 0.13);
     --tab-bg: rgba(22, 22, 24, 0.9);
     --separator: rgba(255, 255, 255, 0.13);
     --border-subtle: rgba(255, 255, 255, 0.08);
@@ -127,9 +135,10 @@ button:focus-visible {
   z-index: 30;
   padding-top: var(--safe-top);
   background: var(--nav-bg);
+  color: var(--nav-fg);
   -webkit-backdrop-filter: saturate(180%) blur(20px);
   backdrop-filter: saturate(180%) blur(20px);
-  border-bottom: 0.5px solid var(--separator);
+  border-bottom: 0.5px solid var(--nav-border);
 }
 
 .top-nav-inner {
@@ -159,6 +168,7 @@ button:focus-visible {
   letter-spacing: -0.2px;
   text-align: center;
   white-space: nowrap;
+  color: var(--nav-fg);
 }
 
 .nav-text-btn {
@@ -168,6 +178,10 @@ button:focus-visible {
   padding: 6px 4px;
 }
 
+.top-nav .nav-text-btn {
+  color: var(--nav-fg);
+}
+
 .nav-icon-btn {
   width: 34px;
   height: 34px;
@@ -175,21 +189,21 @@ button:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--text-secondary);
+  color: var(--nav-fg-muted);
   transition: background 0.15s ease, color 0.15s ease;
 }
 
 .nav-icon-btn:active {
-  background: var(--bg-fill);
+  background: var(--nav-btn-hover);
 }
 
 .nav-icon-btn.active {
-  color: var(--blue);
-  background: var(--blue-soft);
+  color: #ffffff;
+  background: var(--nav-btn-hover);
 }
 
 .nav-icon-btn.warn {
-  color: var(--orange);
+  color: #ffd60a;
 }
 
 .nav-icon-btn svg {
@@ -1300,7 +1314,13 @@ button:focus-visible {
 /* ==================== Launch Poster Overlay ==================== */
 .launch-poster {
   position: fixed;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
   z-index: 200;
   background: #070b1c;
   overflow: hidden;
@@ -1315,7 +1335,10 @@ button:focus-visible {
 
 .poster-bg {
   position: absolute;
-  inset: 0;
+  top: -2px;
+  right: -2px;
+  bottom: -2px;
+  left: -2px;
   background: url("./assets/poster-bg.jpg") center / cover no-repeat;
   transform: scale(1.055);
   transition: transform 2.1s ease-out;
@@ -1534,6 +1557,101 @@ button:focus-visible {
 
 .ios-alert-btn:active {
   background: var(--bg-fill);
+}
+
+/* ==================== Smart Import (Excel / Text) ==================== */
+.import-drop-row {
+  display: flex;
+  gap: 8px;
+}
+
+.ios-textarea {
+  width: 100%;
+  min-height: 112px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  border: 0.5px solid var(--separator);
+  background: var(--bg-tertiary);
+  font-size: 16px;
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+  font-family: inherit;
+  color: inherit;
+}
+
+.ios-textarea:focus {
+  border-color: var(--blue);
+}
+
+.import-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.import-preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 290px;
+  overflow-y: auto;
+}
+
+.import-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--bg-tertiary);
+  border: 0.5px solid var(--border-subtle);
+}
+
+.import-preview-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--blue);
+  flex-shrink: 0;
+}
+
+.import-preview-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.import-preview-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.import-preview-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.conflict-tag {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--orange);
+  background: var(--orange-soft);
+  padding: 1px 5px;
+  border-radius: 4px;
 }
 
 /* Color helpers */
