@@ -237,7 +237,7 @@ struct iOSCalendarView: View {
                 }
             }
 
-            if cfg.mode != .compOff && (s.paidCapMinutes > 0 || s.cycleCompOffEarnedMinutes > 0 || s.cycleCompOffUsedMinutes > 0 || s.allTimeRemainingCompOffMinutes != 0) {
+            if cfg.mode != .compOff && (s.paidCapMinutes > 0 || cfg.dailyPaidCutoffTime != nil || cfg.dailyWeekdayPaidCapHours > 0 || s.cycleCompOffEarnedMinutes > 0 || s.cycleCompOffUsedMinutes > 0 || s.allTimeRemainingCompOffMinutes != 0) {
                 let remainMin = s.allTimeRemainingCompOffMinutes
                 let remainDays = Double(remainMin) / (cfg.hoursPerWorkday * 60.0)
                 HStack(spacing: 5) {
@@ -640,7 +640,14 @@ private struct iOSQuickDayEditor: View {
                 if eff.mode != .compOff && entry.overtimeMinutes > 0 {
                     let pay = alloc?.pay ?? OvertimeCalculator.payForEntry(entry, settings: eff)
                     if alloc?.isFullyConvertedToCompOff == true || entry.convertOvertimeToCompOff {
-                        Text(entry.convertOvertimeToCompOff ? "· 手动转调 ¥0" : "· 超额转调 ¥0")
+                        let label: String = {
+                            if entry.convertOvertimeToCompOff { return "· 手动转调 ¥0" }
+                            if let a = alloc, a.dailyCutoffCompOffMinutes > 0 && a.overflowCompOffMinutes == 0 {
+                                return "· \(eff.dailyPaidCutoffTime ?? "21:30")后转调 ¥0"
+                            }
+                            return "· 超额转调 ¥0"
+                        }()
+                        Text(label)
                             .font(.system(size: 12.5, weight: .bold))
                             .foregroundStyle(.purple)
                     } else if let a = alloc, a.isPartiallyConvertedToCompOff {
@@ -745,15 +752,38 @@ private struct iOSQuickDayEditor: View {
             }
 
             if eff.mode != .compOff && entry.overtimeMinutes > 0 {
+                let hasAutoComp = (alloc?.dailyCutoffCompOffMinutes ?? 0) > 0 || (alloc?.overflowCompOffMinutes ?? 0) > 0
+                let isClockCutoff = entry.startTime != nil && entry.endTime != nil && eff.dailyPaidCutoffTime != nil
+                let cutoffTag = isClockCutoff
+                    ? "\(eff.dailyPaidCutoffTime!)后"
+                    : "超单日\(OvertimeCalculator.formatHours(Int((eff.dailyWeekdayPaidCapHours * 60).rounded())))h"
+
                 HStack(spacing: 8) {
                     Image(systemName: entry.convertOvertimeToCompOff ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.triangle.2.circlepath")
                         .font(.system(size: 13))
-                        .foregroundStyle(entry.convertOvertimeToCompOff || (alloc?.overflowCompOffMinutes ?? 0) > 0 ? Color.purple : Color.secondary)
+                        .foregroundStyle(entry.convertOvertimeToCompOff || hasAutoComp ? Color.purple : Color.secondary)
                     if entry.convertOvertimeToCompOff {
                         Text("已手动转调休（¥0，不占计薪上限）")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.purple)
                             .lineLimit(1)
+                    } else if let a = alloc, a.dailyCutoffCompOffMinutes > 0 && a.overflowCompOffMinutes > 0 {
+                        Text("\(cutoffTag)转 \(OvertimeCalculator.formatHours(a.dailyCutoffCompOffMinutes))h + 月超转 \(OvertimeCalculator.formatHours(a.overflowCompOffMinutes))h")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.purple)
+                            .lineLimit(1)
+                    } else if let a = alloc, a.dailyCutoffCompOffMinutes > 0 {
+                        if a.paidMinutes > 0 {
+                            Text("\(cutoffTag)转调：计薪 \(OvertimeCalculator.formatHours(a.paidMinutes))h · 转调 \(OvertimeCalculator.formatHours(a.dailyCutoffCompOffMinutes))h")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.purple)
+                                .lineLimit(1)
+                        } else {
+                            Text("全段在\(cutoffTag)，当日 \(OvertimeCalculator.formatHours(a.dailyCutoffCompOffMinutes))h 自动转调")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.purple)
+                                .lineLimit(1)
+                        }
                     } else if let a = alloc, a.overflowCompOffMinutes > 0 {
                         if a.paidMinutes > 0 {
                             Text("超上限：计薪 \(OvertimeCalculator.formatHours(a.paidMinutes))h · 转调 \(OvertimeCalculator.formatHours(a.overflowCompOffMinutes))h")
@@ -790,7 +820,7 @@ private struct iOSQuickDayEditor: View {
                 .padding(.vertical, 7)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(entry.convertOvertimeToCompOff || (alloc?.overflowCompOffMinutes ?? 0) > 0 ? Color.purple.opacity(0.09) : Color(.tertiarySystemGroupedBackground))
+                        .fill(entry.convertOvertimeToCompOff || hasAutoComp ? Color.purple.opacity(0.09) : Color(.tertiarySystemGroupedBackground))
                 )
             }
 

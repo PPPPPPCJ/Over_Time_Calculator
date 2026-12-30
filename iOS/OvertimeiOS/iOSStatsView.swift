@@ -74,7 +74,7 @@ struct iOSStatsView: View {
                 .foregroundStyle(.secondary)
 
             let cs = vm.cycleSummary
-            if cfg.mode != .compOff && (cfg.monthlyPaidOvertimeCapHours > 0 || cs.allTimeRemainingCompOffMinutes != 0 || cs.cycleCompOffEarnedMinutes > 0 || cs.cycleCompOffUsedMinutes > 0) {
+            if cfg.mode != .compOff && (cfg.monthlyPaidOvertimeCapHours > 0 || cfg.dailyPaidCutoffTime != nil || cfg.dailyWeekdayPaidCapHours > 0 || cs.allTimeRemainingCompOffMinutes != 0 || cs.cycleCompOffEarnedMinutes > 0 || cs.cycleCompOffUsedMinutes > 0) {
                 let remainMin = cs.allTimeRemainingCompOffMinutes
                 let remainDays = Double(remainMin) / (cfg.hoursPerWorkday * 60.0)
                 HStack(spacing: 6) {
@@ -275,10 +275,19 @@ struct iOSStatsView: View {
                             Text("手动转调+\(OvertimeCalculator.formatHours(a.manualCompOffMinutes))h")
                                 .font(.system(size: 10.5, weight: .bold))
                                 .foregroundStyle(.purple)
-                        } else if let a = allocation, a.overflowCompOffMinutes > 0 {
-                            Text("超额转调+\(OvertimeCalculator.formatHours(a.overflowCompOffMinutes))h")
-                                .font(.system(size: 10.5, weight: .bold))
-                                .foregroundStyle(.purple)
+                        } else if let a = allocation {
+                            if a.dailyCutoffCompOffMinutes > 0 {
+                                let isClock = entry.startTime != nil && entry.endTime != nil && settings.dailyPaidCutoffTime != nil
+                                let tag = isClock ? "\(settings.dailyPaidCutoffTime!)后转调" : "超日限转调"
+                                Text("\(tag)+\(OvertimeCalculator.formatHours(a.dailyCutoffCompOffMinutes))h")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundStyle(.purple)
+                            }
+                            if a.overflowCompOffMinutes > 0 {
+                                Text("月超转调+\(OvertimeCalculator.formatHours(a.overflowCompOffMinutes))h")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundStyle(.purple)
+                            }
                         }
                     }
                 }

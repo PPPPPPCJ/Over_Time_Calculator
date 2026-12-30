@@ -10,6 +10,7 @@ struct iOSSettingsView: View {
     @AppStorage("overtime_launch_poster_name") private var launchPosterName: String = "大帅"
     @State private var draft: AppSettings = .default
     @State private var presetsText: String = ""
+    @State private var cutoffTimeText: String = ""
     @State private var syncDraft: GitHubSyncConfig = .default
     @State private var showQRScanner: Bool = false
     @State private var showManualSyncFields: Bool = false
@@ -148,11 +149,65 @@ struct iOSSettingsView: View {
                                 .buttonStyle(.plain)
                             }
                         }
-                        doubleFieldRow("自定义上限（小时，0=不限）", value: $draft.monthlyPaidOvertimeCapHours)
+                        doubleFieldRow("月度计薪上限（小时，0=不限）", value: $draft.monthlyPaidOvertimeCapHours)
+
+                        HStack(spacing: 8) {
+                            ForEach([("", "不限"), ("21:30", "21:30 截断"), ("22:00", "22:00")], id: \.0) { val, label in
+                                let active = (AppSettings.normalizedCutoffTime(cutoffTimeText) ?? "") == val
+                                Button {
+                                    cutoffTimeText = val
+                                    if val == "21:30" && draft.dailyWeekdayPaidCapHours == 0 {
+                                        draft.dailyWeekdayPaidCapHours = 3.0
+                                    }
+                                } label: {
+                                    Text(label)
+                                        .font(.system(size: 13, weight: active ? .bold : .medium))
+                                        .foregroundStyle(active ? .white : .primary)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .fill(active ? Color.purple : Color(.tertiarySystemFill))
+                                        )
+                                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        HStack {
+                            Text("每日最晚计薪时间（留空=不限）")
+                            Spacer()
+                            TextField("21:30", text: $cutoffTimeText)
+                                .keyboardType(.numbersAndPunctuation)
+                                .multilineTextAlignment(.trailing)
+                                .frame(width: 100)
+                        }
+
+                        HStack(spacing: 8) {
+                            ForEach([(0.0, "不限"), (3.0, "3h (18:30~21:30)"), (3.5, "3.5h")], id: \.0) { val, label in
+                                let active = abs(draft.dailyWeekdayPaidCapHours - val) < 0.01
+                                Button {
+                                    draft.dailyWeekdayPaidCapHours = val
+                                } label: {
+                                    Text(label)
+                                        .font(.system(size: 12.5, weight: active ? .bold : .medium))
+                                        .foregroundStyle(active ? .white : .primary)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .fill(active ? Color.purple : Color(.tertiarySystemFill))
+                                        )
+                                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        doubleFieldRow("平时单日上限（快捷选，0=不限）", value: $draft.dailyWeekdayPaidCapHours)
                     } header: {
-                        Text("月度计薪加班上限（超出自动转调休）")
+                        Text("计薪上限与超额转调休")
                     } footer: {
-                        Text("法定节假日(3x)必算加班费并计入上限；平时/周末超出部分不算加班费，自动转入可调休余额。")
+                        Text("所有日期（含周末/节假日）起止时间或打卡超过最晚计薪时间均自动转调休；平时快捷选按单日上限封顶，转调部分不占月度上限。法定节假日(3x)在截止时间内的部分必算加班费。")
                     }
                 }
 
@@ -230,6 +285,7 @@ struct iOSSettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 draft = vm.settings
+                cutoffTimeText = draft.dailyPaidCutoffTime ?? ""
                 syncDraft = vm.syncConfig
                 presetsText = draft.quickHourPresets
                     .map { OvertimeCalculator.formatHours(Int(($0 * 60).rounded())) }
@@ -237,6 +293,7 @@ struct iOSSettingsView: View {
             }
             .onChange(of: vm.settings) { _, updated in
                 draft = updated
+                cutoffTimeText = updated.dailyPaidCutoffTime ?? ""
                 presetsText = updated.quickHourPresets
                     .map { OvertimeCalculator.formatHours(Int(($0 * 60).rounded())) }
                     .joined(separator: ",")
@@ -258,6 +315,7 @@ struct iOSSettingsView: View {
             .compactMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
             .filter { $0 > 0 && $0 <= 24 }
         var finalSettings = draft
+        finalSettings.dailyPaidCutoffTime = AppSettings.normalizedCutoffTime(cutoffTimeText)
         if !parsedPresets.isEmpty {
             finalSettings.quickHourPresets = Array(parsedPresets.prefix(8))
         }

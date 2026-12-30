@@ -140,6 +140,8 @@
     hoursPerWorkday: 8.0,
     monthlyHealthLimitHours: 36.0,
     monthlyPaidOvertimeCapHours: 0.0,
+    dailyPaidCutoffTime: null,
+    dailyWeekdayPaidCapHours: 0.0,
     fixedMonthlyAllowance: 0,
     fixedMonthlyDeduction: 0,
     quickHourPresets: [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 8.0],
@@ -165,6 +167,18 @@
     return Number.isFinite(n) ? n : fallback;
   }
 
+  function normalizedCutoffTime(raw) {
+    if (raw == null) return null;
+    const cleaned = String(raw).trim().replace(/：/g, ":");
+    if (!cleaned) return null;
+    const m = /^(\d{1,2}):(\d{2})$/.exec(cleaned);
+    if (!m) return null;
+    const h = Number(m[1]);
+    const mi = Number(m[2]);
+    if (h < 0 || h > 23 || mi < 0 || mi > 59) return null;
+    return `${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}`;
+  }
+
   function normalizeSettings(raw) {
     const src = raw && typeof raw === "object" ? raw : {};
     const mode = ACCOUNTING_MODES[src.mode] ? src.mode : DEFAULT_SETTINGS.mode;
@@ -186,6 +200,8 @@
       hoursPerWorkday: clamp(finiteOr(src.hoursPerWorkday, DEFAULT_SETTINGS.hoursPerWorkday), 1, 24),
       monthlyHealthLimitHours: clamp(finiteOr(src.monthlyHealthLimitHours, DEFAULT_SETTINGS.monthlyHealthLimitHours), 1, 300),
       monthlyPaidOvertimeCapHours: clamp(finiteOr(src.monthlyPaidOvertimeCapHours, DEFAULT_SETTINGS.monthlyPaidOvertimeCapHours), 0, 300),
+      dailyPaidCutoffTime: normalizedCutoffTime(src.dailyPaidCutoffTime),
+      dailyWeekdayPaidCapHours: clamp(finiteOr(src.dailyWeekdayPaidCapHours, DEFAULT_SETTINGS.dailyWeekdayPaidCapHours), 0, 24),
       fixedMonthlyAllowance: Math.max(0, finiteOr(src.fixedMonthlyAllowance, DEFAULT_SETTINGS.fixedMonthlyAllowance)),
       fixedMonthlyDeduction: Math.max(0, finiteOr(src.fixedMonthlyDeduction, DEFAULT_SETTINGS.fixedMonthlyDeduction)),
       quickHourPresets: rawPresets.length > 0 ? rawPresets.slice(0, 8) : [...DEFAULT_SETTINGS.quickHourPresets],
@@ -229,6 +245,8 @@
       Boolean(a.hourlyModeUsesMultipliers) === Boolean(b.hourlyModeUsesMultipliers) &&
       Math.abs(a.hoursPerWorkday - b.hoursPerWorkday) < 0.001 &&
       Math.abs((a.monthlyPaidOvertimeCapHours || 0) - (b.monthlyPaidOvertimeCapHours || 0)) < 0.001 &&
+      normalizedCutoffTime(a.dailyPaidCutoffTime) === normalizedCutoffTime(b.dailyPaidCutoffTime) &&
+      Math.abs((a.dailyWeekdayPaidCapHours || 0) - (b.dailyWeekdayPaidCapHours || 0)) < 0.001 &&
       Math.abs(a.fixedMonthlyAllowance - b.fixedMonthlyAllowance) < 0.001 &&
       Math.abs(a.fixedMonthlyDeduction - b.fixedMonthlyDeduction) < 0.001
     );
@@ -246,6 +264,8 @@
       hourlyModeUsesMultipliers: settings.hourlyModeUsesMultipliers,
       hoursPerWorkday: settings.hoursPerWorkday,
       monthlyPaidOvertimeCapHours: settings.monthlyPaidOvertimeCapHours || 0,
+      dailyPaidCutoffTime: normalizedCutoffTime(settings.dailyPaidCutoffTime),
+      dailyWeekdayPaidCapHours: settings.dailyWeekdayPaidCapHours || 0,
       fixedMonthlyAllowance: settings.fixedMonthlyAllowance,
       fixedMonthlyDeduction: settings.fixedMonthlyDeduction,
       lockedAt: lockedAtISO || new Date().toISOString()
@@ -265,6 +285,8 @@
       hourlyModeUsesMultipliers: Boolean(snap.hourlyModeUsesMultipliers),
       hoursPerWorkday: clamp(finiteOr(snap.hoursPerWorkday, settings.hoursPerWorkday), 1, 24),
       monthlyPaidOvertimeCapHours: clamp(finiteOr(snap.monthlyPaidOvertimeCapHours, 0), 0, 300),
+      dailyPaidCutoffTime: normalizedCutoffTime(snap.dailyPaidCutoffTime),
+      dailyWeekdayPaidCapHours: clamp(finiteOr(snap.dailyWeekdayPaidCapHours, 0), 0, 24),
       fixedMonthlyAllowance: Math.max(0, finiteOr(snap.fixedMonthlyAllowance, settings.fixedMonthlyAllowance)),
       fixedMonthlyDeduction: Math.max(0, finiteOr(snap.fixedMonthlyDeduction, settings.fixedMonthlyDeduction))
     };
@@ -284,6 +306,8 @@
       hoursPerWorkday: s.hoursPerWorkday,
       monthlyHealthLimitHours: s.monthlyHealthLimitHours,
       monthlyPaidOvertimeCapHours: s.monthlyPaidOvertimeCapHours || 0,
+      dailyPaidCutoffTime: normalizedCutoffTime(s.dailyPaidCutoffTime),
+      dailyWeekdayPaidCapHours: s.dailyWeekdayPaidCapHours || 0,
       fixedMonthlyAllowance: s.fixedMonthlyAllowance,
       fixedMonthlyDeduction: s.fixedMonthlyDeduction,
       quickHourPresets: s.quickHourPresets,
@@ -624,18 +648,65 @@
     return round2(hours * effectiveHourlyRate(settings) * mult);
   }
 
-  function payForEntry(entry, settings) {
-    if (!entry || entry.overtimeMinutes <= 0 || entry.convertOvertimeToCompOff) return 0;
-    return payForMinutes(entry.overtimeMinutes, entry.rateType, settings);
+  function dailyCutoffSplit(entry, settings) {
+    if (!entry || !entry.overtimeMinutes || entry.overtimeMinutes <= 0 || settings.mode === "compOff" || entry.convertOvertimeToCompOff) {
+      return { eligibleMinutes: 0, dailyCutoffCompOffMinutes: 0 };
+    }
+
+    const cutoffStr = normalizedCutoffTime(settings.dailyPaidCutoffTime);
+    if (entry.startTime && entry.endTime && cutoffStr) {
+      const sMin = parseTimeToMinutes(entry.startTime);
+      const eMin = parseTimeToMinutes(entry.endTime);
+      const cutoffMin = parseTimeToMinutes(cutoffStr);
+      if (sMin !== null && eMin !== null && cutoffMin !== null) {
+        const rawEnd = entry.crossesMidnight || eMin < sMin ? eMin + 1440 : eMin;
+        const rawBefore = Math.max(0, Math.min(rawEnd, cutoffMin) - sMin);
+        const rawAfter = Math.max(0, rawEnd - Math.max(sMin, cutoffMin));
+        const breakMin = Math.max(0, Math.round(finiteOr(entry.breakMinutes, 0)));
+        const remainingBreak = Math.max(0, breakMin - rawBefore);
+        const netAfter = Math.max(0, rawAfter - remainingBreak);
+        const cutoffCompOff = Math.min(entry.overtimeMinutes, netAfter);
+        return {
+          eligibleMinutes: entry.overtimeMinutes - cutoffCompOff,
+          dailyCutoffCompOffMinutes: cutoffCompOff
+        };
+      }
+    }
+
+    if (entry.rateType === "weekday" && settings.dailyWeekdayPaidCapHours > 0) {
+      const capMin = Math.round(settings.dailyWeekdayPaidCapHours * 60);
+      const eligible = Math.min(entry.overtimeMinutes, capMin);
+      return {
+        eligibleMinutes: eligible,
+        dailyCutoffCompOffMinutes: entry.overtimeMinutes - eligible
+      };
+    }
+
+    return { eligibleMinutes: entry.overtimeMinutes, dailyCutoffCompOffMinutes: 0 };
   }
 
-  function makeAllocation(dateKey, totalOvertimeMinutes, paidMinutes, manualCompOffMinutes, overflowCompOffMinutes, pay) {
-    const compOffEarnedMinutes = manualCompOffMinutes + overflowCompOffMinutes;
+  function payForEntry(entry, settings) {
+    if (!entry || entry.overtimeMinutes <= 0 || entry.convertOvertimeToCompOff) return 0;
+    const split = dailyCutoffSplit(entry, settings);
+    return payForMinutes(split.eligibleMinutes, entry.rateType, settings);
+  }
+
+  function makeAllocation(
+    dateKey,
+    totalOvertimeMinutes,
+    paidMinutes,
+    manualCompOffMinutes,
+    dailyCutoffCompOffMinutes,
+    overflowCompOffMinutes,
+    pay
+  ) {
+    const compOffEarnedMinutes = manualCompOffMinutes + dailyCutoffCompOffMinutes + overflowCompOffMinutes;
     return {
       dateKey,
       totalOvertimeMinutes,
       paidMinutes,
       manualCompOffMinutes,
+      dailyCutoffCompOffMinutes,
       overflowCompOffMinutes,
       compOffEarnedMinutes,
       pay,
@@ -652,7 +723,7 @@
 
     if (settings.mode === "compOff") {
       for (const e of sorted) {
-        map[e.dateKey] = makeAllocation(e.dateKey, e.overtimeMinutes, 0, 0, e.overtimeMinutes, 0);
+        map[e.dateKey] = makeAllocation(e.dateKey, e.overtimeMinutes, 0, 0, 0, e.overtimeMinutes, 0);
       }
       return map;
     }
@@ -660,9 +731,10 @@
     const payable = [];
     for (const e of sorted) {
       if (e.convertOvertimeToCompOff) {
-        map[e.dateKey] = makeAllocation(e.dateKey, e.overtimeMinutes, 0, e.overtimeMinutes, 0, 0);
+        map[e.dateKey] = makeAllocation(e.dateKey, e.overtimeMinutes, 0, e.overtimeMinutes, 0, 0, 0);
       } else {
-        payable.push(e);
+        const split = dailyCutoffSplit(e, settings);
+        payable.push({ entry: e, eligibleMin: split.eligibleMinutes, dailyCutoffMin: split.dailyCutoffCompOffMinutes });
       }
     }
 
@@ -672,46 +744,49 @@
         : 0;
 
     if (capMinutes <= 0) {
-      for (const e of payable) {
-        map[e.dateKey] = makeAllocation(
-          e.dateKey,
-          e.overtimeMinutes,
-          e.overtimeMinutes,
+      for (const item of payable) {
+        map[item.entry.dateKey] = makeAllocation(
+          item.entry.dateKey,
+          item.entry.overtimeMinutes,
+          item.eligibleMin,
           0,
+          item.dailyCutoffMin,
           0,
-          payForMinutes(e.overtimeMinutes, e.rateType, settings)
+          payForMinutes(item.eligibleMin, item.entry.rateType, settings)
         );
       }
       return map;
     }
 
     let holidayPaidMinutes = 0;
-    for (const e of payable) {
-      if (e.rateType !== "holiday") continue;
-      holidayPaidMinutes += e.overtimeMinutes;
-      map[e.dateKey] = makeAllocation(
-        e.dateKey,
-        e.overtimeMinutes,
-        e.overtimeMinutes,
+    for (const item of payable) {
+      if (item.entry.rateType !== "holiday") continue;
+      holidayPaidMinutes += item.eligibleMin;
+      map[item.entry.dateKey] = makeAllocation(
+        item.entry.dateKey,
+        item.entry.overtimeMinutes,
+        item.eligibleMin,
         0,
+        item.dailyCutoffMin,
         0,
-        payForMinutes(e.overtimeMinutes, e.rateType, settings)
+        payForMinutes(item.eligibleMin, item.entry.rateType, settings)
       );
     }
 
     let remainingCap = Math.max(0, capMinutes - holidayPaidMinutes);
-    for (const e of payable) {
-      if (e.rateType === "holiday") continue;
-      const paidMin = Math.min(e.overtimeMinutes, remainingCap);
-      const overflowMin = e.overtimeMinutes - paidMin;
+    for (const item of payable) {
+      if (item.entry.rateType === "holiday") continue;
+      const paidMin = Math.min(item.eligibleMin, remainingCap);
+      const overflowMin = item.eligibleMin - paidMin;
       remainingCap -= paidMin;
-      map[e.dateKey] = makeAllocation(
-        e.dateKey,
-        e.overtimeMinutes,
+      map[item.entry.dateKey] = makeAllocation(
+        item.entry.dateKey,
+        item.entry.overtimeMinutes,
         paidMin,
         0,
+        item.dailyCutoffMin,
         overflowMin,
-        payForMinutes(paidMin, e.rateType, settings)
+        payForMinutes(paidMin, item.entry.rateType, settings)
       );
     }
 
@@ -740,6 +815,7 @@
     let totalMin = 0;
     let paidMin = 0;
     let manualCompEarned = 0;
+    let dailyCutoffCompEarned = 0;
     let overflowCompEarned = 0;
     let weekdayMin = 0;
     let weekendMin = 0;
@@ -760,6 +836,7 @@
         const entryPaidMin = alloc ? alloc.paidMinutes : 0;
         paidMin += entryPaidMin;
         manualCompEarned += alloc ? alloc.manualCompOffMinutes : 0;
+        dailyCutoffCompEarned += alloc ? alloc.dailyCutoffCompOffMinutes : 0;
         overflowCompEarned += alloc ? alloc.overflowCompOffMinutes : 0;
         overtimePayRaw += alloc ? alloc.pay : 0;
 
@@ -776,7 +853,7 @@
       dailyDeduction += entry.deduction || 0;
     }
 
-    const cycleCompEarned = manualCompEarned + overflowCompEarned;
+    const cycleCompEarned = manualCompEarned + dailyCutoffCompEarned + overflowCompEarned;
 
     // 跨周期精确累计可调休池余额（严格遵守每个历史周期各自的计薪模式与上限快照）
     const groupedByCycle = Object.create(null);
@@ -840,6 +917,7 @@
       totalOvertimeHours: round2(totalMin / 60),
       paidOvertimeMinutes: paidMin,
       manualCompOffEarnedMinutes: manualCompEarned,
+      dailyCutoffCompOffEarnedMinutes: dailyCutoffCompEarned,
       overflowCompOffEarnedMinutes: overflowCompEarned,
       paidCapHours,
       paidCapMinutes,
@@ -995,10 +1073,18 @@
     }
 
     lines.push(Array(headers.length).fill('""').join(","));
-    const capSuffix =
-      settings.mode !== "compOff" && summary.paidCapMinutes > 0
-        ? `，计薪上限${formatHours(summary.paidCapMinutes)}h`
-        : "";
+    const capParts = [];
+    if (settings.mode !== "compOff" && summary.paidCapMinutes > 0) {
+      capParts.push(`月上限${formatHours(summary.paidCapMinutes)}h`);
+    }
+    const cutoffStr = normalizedCutoffTime(settings.dailyPaidCutoffTime);
+    if (settings.mode !== "compOff" && cutoffStr) {
+      capParts.push(`最晚计薪${cutoffStr}`);
+    }
+    if (settings.mode !== "compOff" && settings.dailyWeekdayPaidCapHours > 0) {
+      capParts.push(`平时日上限${formatHours(Math.round(settings.dailyWeekdayPaidCapHours * 60))}h`);
+    }
+    const capSuffix = capParts.length ? `，${capParts.join("/")}` : "";
     const rateBasis = resolved.isLocked
       ? `当期锁定快照(底薪¥${formatMoney(settings.baseSalary)}${capSuffix})`
       : `当前设置估算(底薪¥${formatMoney(settings.baseSalary)}${capSuffix})`;
@@ -1526,6 +1612,7 @@
     SHIFT_TAG_MAP,
     DEFAULT_SETTINGS,
     holidayInfo,
+    normalizedCutoffTime,
     normalizeSettings,
     effectiveHourlyRate,
     multiplierFor,
@@ -1557,6 +1644,7 @@
     parseTimeToMinutes,
     formatClockTime,
     calculateTimeRange,
+    dailyCutoffSplit,
     payForMinutes,
     payForEntry,
     allocateCycleEntries,

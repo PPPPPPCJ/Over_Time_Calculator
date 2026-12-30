@@ -842,10 +842,20 @@
     // Quick Day Editor
     const entryAlloc = sum.entryAllocations ? sum.entryAllocations[entry.dateKey] : null;
     const entryPay = entryAlloc ? entryAlloc.pay : C.payForEntry(entry, eff);
+    const isClockCutoff = Boolean(entry.startTime && entry.endTime && eff.dailyPaidCutoffTime);
+    const cutoffTag = isClockCutoff
+      ? `${eff.dailyPaidCutoffTime}后`
+      : `超单日${C.formatHours(Math.round((eff.dailyWeekdayPaidCapHours || 0) * 60))}h`;
+
     let editorPayStatusHtml = "";
     if (eff.mode !== "compOff" && entry.overtimeMinutes > 0) {
       if ((entryAlloc && entryAlloc.isFullyConvertedToCompOff) || entry.convertOvertimeToCompOff) {
-        editorPayStatusHtml = `<span class="c-purple mono-num" style="font-weight:700">· ${entry.convertOvertimeToCompOff ? "手动转调" : "超额转调"} ${moneyText(0)}</span>`;
+        let lbl = "超额转调";
+        if (entry.convertOvertimeToCompOff) lbl = "手动转调";
+        else if (entryAlloc && entryAlloc.dailyCutoffCompOffMinutes > 0 && entryAlloc.overflowCompOffMinutes === 0) {
+          lbl = `${eff.dailyPaidCutoffTime || "21:30"}后转调`;
+        }
+        editorPayStatusHtml = `<span class="c-purple mono-num" style="font-weight:700">· ${lbl} ${moneyText(0)}</span>`;
       } else if (entryAlloc && entryAlloc.isPartiallyConvertedToCompOff) {
         editorPayStatusHtml = `<span class="c-orange mono-num" style="font-weight:600">· ${moneyText(entryPay)}</span><span class="c-purple mono-num" style="font-weight:700">· 转+${C.formatHours(entryAlloc.compOffEarnedMinutes)}h</span>`;
       } else {
@@ -855,10 +865,20 @@
 
     let compOffToggleBarHtml = "";
     if (eff.mode !== "compOff" && entry.overtimeMinutes > 0) {
-      const isHighlighted = entry.convertOvertimeToCompOff || Boolean(entryAlloc && entryAlloc.overflowCompOffMinutes > 0);
+      const hasAutoComp = Boolean(
+        entryAlloc && (entryAlloc.dailyCutoffCompOffMinutes > 0 || entryAlloc.overflowCompOffMinutes > 0)
+      );
+      const isHighlighted = entry.convertOvertimeToCompOff || hasAutoComp;
       let descText = "不计加班费？可将当天加班直接转为调休";
       if (entry.convertOvertimeToCompOff) {
-        descText = "已手动转调休（¥0，不占月度计薪上限）";
+        descText = "已手动转调休（不算加班费，不占月度上限）";
+      } else if (entryAlloc && entryAlloc.dailyCutoffCompOffMinutes > 0 && entryAlloc.overflowCompOffMinutes > 0) {
+        descText = `${cutoffTag}转调 ${C.formatHours(entryAlloc.dailyCutoffCompOffMinutes)}h + 月超转调 ${C.formatHours(entryAlloc.overflowCompOffMinutes)}h`;
+      } else if (entryAlloc && entryAlloc.dailyCutoffCompOffMinutes > 0) {
+        descText =
+          entryAlloc.paidMinutes > 0
+            ? `${cutoffTag}不计薪：计薪 ${C.formatHours(entryAlloc.paidMinutes)}h · 转调 ${C.formatHours(entryAlloc.dailyCutoffCompOffMinutes)}h`
+            : `全段在${cutoffTag}，当日 ${C.formatHours(entryAlloc.dailyCutoffCompOffMinutes)}h 自动转调`;
       } else if (entryAlloc && entryAlloc.overflowCompOffMinutes > 0) {
         descText =
           entryAlloc.paidMinutes > 0
@@ -916,6 +936,8 @@
     if (
       eff.mode !== "compOff" &&
       (sum.paidCapMinutes > 0 ||
+        Boolean(eff.dailyPaidCutoffTime) ||
+        (eff.dailyWeekdayPaidCapHours || 0) > 0 ||
         sum.cycleCompOffEarnedMinutes > 0 ||
         sum.cycleCompOffUsedMinutes > 0 ||
         sum.allTimeRemainingCompOffMinutes !== 0)
@@ -1227,8 +1249,15 @@
               if (pay > 0) parts.push(`<span class="c-orange">${moneyText(pay)}</span>`);
               if (alloc && alloc.manualCompOffMinutes > 0) {
                 parts.push(`<span class="c-purple">手动转调+${C.formatHours(alloc.manualCompOffMinutes)}h</span>`);
-              } else if (alloc && alloc.overflowCompOffMinutes > 0) {
-                parts.push(`<span class="c-purple">超额转调+${C.formatHours(alloc.overflowCompOffMinutes)}h</span>`);
+              } else if (alloc) {
+                if (alloc.dailyCutoffCompOffMinutes > 0) {
+                  const isClk = Boolean(e.startTime && e.endTime && eff.dailyPaidCutoffTime);
+                  const tag = isClk ? `${eff.dailyPaidCutoffTime}后转调` : "超日限转调";
+                  parts.push(`<span class="c-purple">${escapeHtml(tag)}+${C.formatHours(alloc.dailyCutoffCompOffMinutes)}h</span>`);
+                }
+                if (alloc.overflowCompOffMinutes > 0) {
+                  parts.push(`<span class="c-purple">月超转调+${C.formatHours(alloc.overflowCompOffMinutes)}h</span>`);
+                }
               }
               if (parts.length) payLineHtml = `<div class="ledger-pay mono-num">${parts.join(" · ")}</div>`;
             }
@@ -1258,6 +1287,8 @@
     if (
       snapshot.settings.mode !== "compOff" &&
       (snapshot.settings.monthlyPaidOvertimeCapHours > 0 ||
+        Boolean(snapshot.settings.dailyPaidCutoffTime) ||
+        (snapshot.settings.dailyWeekdayPaidCapHours || 0) > 0 ||
         sum.allTimeRemainingCompOffMinutes !== 0 ||
         sum.cycleCompOffEarnedMinutes > 0 ||
         sum.cycleCompOffUsedMinutes > 0)
@@ -1764,6 +1795,11 @@
     d.fixedMonthlyAllowance = readNum("set-fix-allow", d.fixedMonthlyAllowance);
     d.fixedMonthlyDeduction = readNum("set-fix-deduct", d.fixedMonthlyDeduction);
     d.monthlyPaidOvertimeCapHours = readNum("set-paid-cap", d.monthlyPaidOvertimeCapHours);
+    const cutoffEl = document.getElementById("set-cutoff-time");
+    if (cutoffEl) {
+      d.dailyPaidCutoffTime = C.normalizedCutoffTime(cutoffEl.value);
+    }
+    d.dailyWeekdayPaidCapHours = readNum("set-daily-wd-cap", d.dailyWeekdayPaidCapHours);
     d.cycleStartDay = readNum("set-cycle-start", d.cycleStartDay);
     d.hoursPerWorkday = readNum("set-workday-h", d.hoursPerWorkday);
     d.monthlyHealthLimitHours = readNum("set-health-h", d.monthlyHealthLimitHours);
@@ -1848,9 +1884,10 @@
           </div>
         </div>
 
-        <div class="settings-group-title">月度计薪加班上限（超出自动转调休）</div>
+        <div class="settings-group-title">计薪上限与超额转调休</div>
         <div class="settings-card">
           <div class="settings-row stacked">
+            <div style="font-size:12px;color:var(--text-secondary)">月度计薪加班上限</div>
             <div class="segmented">
               ${[
                 { val: 0, label: "无上限" },
@@ -1865,11 +1902,50 @@
             </div>
           </div>
           <div class="settings-row">
-            <span>自定义上限（小时，0=不限）</span>
+            <span>月度自定义上限（小时，0=不限）</span>
             <input id="set-paid-cap" class="settings-inline-input mono-num" type="number" step="1" min="0" max="300" inputmode="decimal" value="${s.monthlyPaidOvertimeCapHours || 0}" />
           </div>
+          <div class="settings-row stacked">
+            <div style="font-size:12px;color:var(--text-secondary)">每日最晚计薪时间（起止时间/打卡超过此时刻自动转调休）</div>
+            <div class="segmented">
+              ${[
+                { val: "", label: "不限" },
+                { val: "21:30", label: "21:30 截断" },
+                { val: "22:00", label: "22:00" }
+              ]
+                .map((opt) => {
+                  const cur = C.normalizedCutoffTime(s.dailyPaidCutoffTime) || "";
+                  const active = cur === opt.val;
+                  return `<button class="seg-btn ${active ? "active" : ""}" data-cutoff-preset="${opt.val}" type="button">${opt.label}</button>`;
+                })
+                .join("")}
+            </div>
+          </div>
+          <div class="settings-row">
+            <span>每日最晚计薪时刻（留空=不限）</span>
+            <input id="set-cutoff-time" class="settings-inline-input mono-num" type="text" placeholder="21:30" value="${escapeHtml(s.dailyPaidCutoffTime || "")}" />
+          </div>
+          <div class="settings-row stacked">
+            <div style="font-size:12px;color:var(--text-secondary)">平时单日计薪上限（快捷点小时数时生效）</div>
+            <div class="segmented">
+              ${[
+                { val: 0, label: "不限" },
+                { val: 3, label: "3h (18:30~21:30)" },
+                { val: 3.5, label: "3.5h" }
+              ]
+                .map((opt) => {
+                  const active = Math.abs((s.dailyWeekdayPaidCapHours || 0) - opt.val) < 0.01;
+                  return `<button class="seg-btn ${active ? "active" : ""}" data-dailycap-preset="${opt.val}" type="button">${opt.label}</button>`;
+                })
+                .join("")}
+            </div>
+          </div>
+          <div class="settings-row">
+            <span>平时单日上限（小时，0=不限）</span>
+            <input id="set-daily-wd-cap" class="settings-inline-input mono-num" type="number" step="0.5" min="0" max="24" inputmode="decimal" value="${s.dailyWeekdayPaidCapHours || 0}" />
+          </div>
         </div>
-        <div class="settings-group-footer">法定节假日(3x)必算加班费并计入上限；平时/周末超出部分不算加班费，自动转入可调休余额。</div>`
+        <div class="settings-group-footer">所有日期（含周末/节假日）起止时间或打卡超过最晚时间均自动转调休；平时快捷选按单日上限封顶，转调部分不占月度上限。法定节假日(3x)截止时间内的部分必算加班费。</div>`
         : "";
 
     const syncStatusText = ui.lastSyncError
@@ -2029,6 +2105,26 @@
       btn.addEventListener("click", () => {
         const d = syncDraftFromDOM();
         d.monthlyPaidOvertimeCapHours = Number(btn.dataset.capPreset) || 0;
+        render();
+      });
+    });
+
+    container.querySelectorAll("[data-cutoff-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const d = syncDraftFromDOM();
+        const val = btn.dataset.cutoffPreset || "";
+        d.dailyPaidCutoffTime = C.normalizedCutoffTime(val);
+        if (val === "21:30" && (!d.dailyWeekdayPaidCapHours || d.dailyWeekdayPaidCapHours <= 0)) {
+          d.dailyWeekdayPaidCapHours = 3.0;
+        }
+        render();
+      });
+    });
+
+    container.querySelectorAll("[data-dailycap-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const d = syncDraftFromDOM();
+        d.dailyWeekdayPaidCapHours = Number(btn.dataset.dailycapPreset) || 0;
         render();
       });
     });

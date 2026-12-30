@@ -608,6 +608,82 @@ do {
     expect(csvOut.contains("\"2700.00\"") && csvOut.contains("\"6.00\""), "CSV 汇总准确输出封顶加班费与转调休总小时")
 }
 
+// ============================================================
+// MARK: - Suite 9: 每日 21:30 最晚计薪截断与平时单日 3h 计薪上限
+// ============================================================
+print("▶ Suite 9: 每日 21:30 最晚计薪截断、平时单日 3h 上限与月上限协同")
+do {
+    var cfg = AppSettings.default
+    cfg.mode = .standard
+    cfg.cycleStartDay = 1
+    cfg.baseSalary = 5000
+    cfg.useCustomHourlyRate = true
+    cfg.customHourlyRate = 50
+    cfg.weekdayMultiplier = 1.5
+    cfg.weekendMultiplier = 2.0
+    cfg.holidayMultiplier = 3.0
+    cfg.monthlyPaidOvertimeCapHours = 36.0
+    cfg.dailyPaidCutoffTime = "21:30"
+    cfg.dailyWeekdayPaidCapHours = 3.0
+
+    let dec = DateKeyHelper.cycleRange(anchorYear: 2026, anchorMonth: 12, cycleStartDay: 1)
+
+    // 1. 平时起止时间 18:30-23:00 (4.5h) -> 3h 计薪 + 1.5h 21:30后转调
+    let wdLate = DailyEntry(dateKey: "2026-12-01", overtimeMinutes: 270, rateType: .weekday, startTime: "18:30", endTime: "23:00")
+    let s1 = OvertimeCalculator.dailyCutoffSplit(for: wdLate, settings: cfg)
+    expect(s1.eligibleMinutes == 180 && s1.dailyCutoffCompOffMinutes == 90, "平时 18:30-23:00 精准切分为 3h 计薪 + 1.5h 转调休")
+
+    // 2. 跨夜 18:30-01:00 (6.5h) -> 3h 计薪 + 3.5h 转调休
+    let wdOvernight = DailyEntry(dateKey: "2026-12-02", overtimeMinutes: 390, rateType: .weekday, startTime: "18:30", endTime: "01:00", crossesMidnight: true)
+    let s2 = OvertimeCalculator.dailyCutoffSplit(for: wdOvernight, settings: cfg)
+    expect(s2.eligibleMinutes == 180 && s2.dailyCutoffCompOffMinutes == 210, "平时跨夜 18:30-01:00 切分为 3h 计薪 + 3.5h 转调休")
+
+    // 3. 纯 21:30 后段 22:00-00:30 休15分 (2.25h) -> 0h 计薪 + 2.25h 全转调休
+    let pureLate = DailyEntry(dateKey: "2026-12-03", overtimeMinutes: 135, rateType: .weekday, startTime: "22:00", endTime: "00:30", crossesMidnight: true, breakMinutes: 15)
+    let s3 = OvertimeCalculator.dailyCutoffSplit(for: pureLate, settings: cfg)
+    expect(s3.eligibleMinutes == 0 && s3.dailyCutoffCompOffMinutes == 135, "22:00-00:30 全段在 21:30 后 -> 0h 计薪 + 2.25h 全转调休")
+
+    // 4. 含晚休 18:00-22:30 休30分 (净4h) -> 晚休优先扣在 21:30 前 -> 3h 计薪 + 1h 转调
+    let dinnerBreak = DailyEntry(dateKey: "2026-12-04", overtimeMinutes: 240, rateType: .weekday, startTime: "18:00", endTime: "22:30", breakMinutes: 30)
+    let s4 = OvertimeCalculator.dailyCutoffSplit(for: dinnerBreak, settings: cfg)
+    expect(s4.eligibleMinutes == 180 && s4.dailyCutoffCompOffMinutes == 60, "18:00-22:30 扣30分晚休 -> 3h 计薪 + 1h 21:30后转调")
+
+    // 5. 周末白天 09:00-18:00 休60分 (8h) 全额计薪；周末晚加 09:00-23:00 休60分 (13h) -> 11.5h 计薪 + 1.5h 转调
+    let weDay = DailyEntry(dateKey: "2026-12-05", overtimeMinutes: 480, rateType: .weekend, startTime: "09:00", endTime: "18:00", breakMinutes: 60)
+    let s5a = OvertimeCalculator.dailyCutoffSplit(for: weDay, settings: cfg)
+    expect(s5a.eligibleMinutes == 480 && s5a.dailyCutoffCompOffMinutes == 0, "周末白天 09:00-18:00 全额 8h 计薪")
+
+    let weLate = DailyEntry(dateKey: "2026-12-06", overtimeMinutes: 780, rateType: .weekend, startTime: "09:00", endTime: "23:00", breakMinutes: 60)
+    let s5b = OvertimeCalculator.dailyCutoffSplit(for: weLate, settings: cfg)
+    expect(s5b.eligibleMinutes == 690 && s5b.dailyCutoffCompOffMinutes == 90, "周末 09:00-23:00 超过 21:30 的 1.5h 自动转调休")
+
+    // 6. 法定节假日(3x) 09:00-22:30 休60分 (12.5h) -> 21:30 前 11.5h 按 3x 必算钱，21:30 后 1h 转调休
+    let holLate = DailyEntry(dateKey: "2026-12-30", overtimeMinutes: 750, rateType: .holiday, startTime: "09:00", endTime: "22:30", breakMinutes: 60)
+    let holSum = OvertimeCalculator.summarize(entries: ["2026-12-30": holLate], cycle: dec, settings: cfg)
+    let holAlloc = holSum.entryAllocations["2026-12-30"]
+    expect(holAlloc?.paidMinutes == 690 && holAlloc?.dailyCutoffCompOffMinutes == 60, "法定节假日超过 21:30 的 1h 同样转调休，21:30 前 11.5h 全额 3x 计薪")
+    expectApprox(holAlloc?.pay ?? 0, 11.5 * 50.0 * 3.0, "法定节假日 21:30 前 11.5h 加班费精准（1725元）")
+
+    // 7. 快捷选（无起止时间）：平时 +4.5h -> 3h 计薪 + 1.5h 转调；周末 +8h 不受平时 3h 限制
+    let quickWd = DailyEntry(dateKey: "2026-12-08", overtimeMinutes: 270, rateType: .weekday)
+    let quickWe = DailyEntry(dateKey: "2026-12-12", overtimeMinutes: 480, rateType: .weekend)
+    let sq1 = OvertimeCalculator.dailyCutoffSplit(for: quickWd, settings: cfg)
+    let sq2 = OvertimeCalculator.dailyCutoffSplit(for: quickWe, settings: cfg)
+    expect(sq1.eligibleMinutes == 180 && sq1.dailyCutoffCompOffMinutes == 90, "平时快捷选 4.5h 按单日 3h 封顶，超出 1.5h 转调休")
+    expect(sq2.eligibleMinutes == 480 && sq2.dailyCutoffCompOffMinutes == 0, "周末快捷选 8h 不受平时 3h 封顶影响")
+
+    // 8. 协同月度 36h 上限：12 个工作日每天快捷选 4.5h（共 54h）-> 超单日 18h 不占月上限，12 天每天 3h = 36h 全额计薪！
+    var twelveDays: [String: DailyEntry] = [:]
+    for d in 1...12 {
+        let k = String(format: "2026-12-%02d", d)
+        twelveDays[k] = DailyEntry(dateKey: k, overtimeMinutes: 270, rateType: .weekday)
+    }
+    let twelveSum = OvertimeCalculator.summarize(entries: twelveDays, cycle: dec, settings: cfg)
+    expect(twelveSum.totalOvertimeMinutes == 54 * 60 && twelveSum.paidOvertimeMinutes == 36 * 60, "12天×4.5h：每日超日限的 1.5h 不占月度 36h 上限，36h 完整计薪")
+    expect(twelveSum.dailyCutoffCompOffEarnedMinutes == 18 * 60 && twelveSum.overflowCompOffEarnedMinutes == 0, "18h 精准记入 dailyCutoffCompOffEarnedMinutes，月超溢出为 0")
+    expect(twelveSum.allTimeRemainingCompOffMinutes == 18 * 60, "可调休净余额准确累加至 18h")
+}
+
 print("\n测试汇总：通过 \(passed) 项，失败 \(failed) 项")
 if failed > 0 {
     exit(1)

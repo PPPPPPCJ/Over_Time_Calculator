@@ -189,6 +189,7 @@ struct SettingsPanelView: View {
 
     @State private var draft: AppSettings = .default
     @State private var presetsText: String = ""
+    @State private var cutoffTimeText: String = ""
     @State private var syncDraft: GitHubSyncConfig = .default
     @State private var showQRPairingSheet: Bool = false
 
@@ -277,6 +278,78 @@ struct SettingsPanelView: View {
                                 Spacer()
                             }
                             Text("法定节假日(3x)必算加班费并计入上限；平时/周末超出部分不算钱，自动转入可调休余额。")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        Divider()
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("每日最晚计薪时间（留空=不限）")
+                                    .font(.system(size: 12))
+                                Spacer()
+                                TextField("21:30", text: $cutoffTimeText)
+                                    .textFieldStyle(.roundedBorder)
+                                    .multilineTextAlignment(.trailing)
+                                    .frame(width: 72)
+                                    .font(.system(size: 12, design: .monospaced))
+                            }
+                            HStack(spacing: 6) {
+                                ForEach([("", "不限"), ("21:30", "21:30"), ("22:00", "22:00")], id: \.0) { val, label in
+                                    let active = (AppSettings.normalizedCutoffTime(cutoffTimeText) ?? "") == val
+                                    Button {
+                                        cutoffTimeText = val
+                                        if val == "21:30" && draft.dailyWeekdayPaidCapHours == 0 {
+                                            draft.dailyWeekdayPaidCapHours = 3.0
+                                        }
+                                    } label: {
+                                        Text(label)
+                                            .font(.system(size: 11, weight: active ? .bold : .medium))
+                                            .foregroundStyle(active ? .white : .primary)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 4)
+                                            .background(
+                                                Capsule().fill(active ? Color.purple : Color.secondary.opacity(0.14))
+                                            )
+                                            .contentShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                Spacer()
+                            }
+
+                            HStack {
+                                Text("平时单日计薪上限（快捷选，0=不限）")
+                                    .font(.system(size: 12))
+                                Spacer()
+                                TextField("", value: $draft.dailyWeekdayPaidCapHours, format: .number)
+                                    .textFieldStyle(.roundedBorder)
+                                    .multilineTextAlignment(.trailing)
+                                    .frame(width: 72)
+                                    .font(.system(size: 12, design: .monospaced))
+                            }
+                            HStack(spacing: 6) {
+                                ForEach([(0.0, "不限"), (3.0, "3h (18:30~21:30)"), (3.5, "3.5h")], id: \.0) { val, label in
+                                    let active = abs(draft.dailyWeekdayPaidCapHours - val) < 0.01
+                                    Button {
+                                        draft.dailyWeekdayPaidCapHours = val
+                                    } label: {
+                                        Text(label)
+                                            .font(.system(size: 11, weight: active ? .bold : .medium))
+                                            .foregroundStyle(active ? .white : .primary)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 4)
+                                            .background(
+                                                Capsule().fill(active ? Color.purple : Color.secondary.opacity(0.14))
+                                            )
+                                            .contentShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                Spacer()
+                            }
+                            Text("所有日期（含周末/节假日）起止时间或打卡超过最晚计薪时间均自动转调休；平时快捷选按单日上限封顶，转调部分不占月度上限。")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -541,6 +614,7 @@ struct SettingsPanelView: View {
         }
         .onAppear {
             draft = vm.settings
+            cutoffTimeText = draft.dailyPaidCutoffTime ?? ""
             syncDraft = vm.syncConfig
             presetsText = draft.quickHourPresets
                 .map { OvertimeCalculator.formatHours(Int(($0 * 60).rounded())) }
@@ -548,6 +622,7 @@ struct SettingsPanelView: View {
         }
         .onChange(of: vm.settings) { _, updated in
             draft = updated
+            cutoffTimeText = updated.dailyPaidCutoffTime ?? ""
             presetsText = updated.quickHourPresets
                 .map { OvertimeCalculator.formatHours(Int(($0 * 60).rounded())) }
                 .joined(separator: ",")
@@ -567,6 +642,7 @@ struct SettingsPanelView: View {
             .filter { $0 > 0 && $0 <= 24 }
 
         var finalSettings = draft
+        finalSettings.dailyPaidCutoffTime = AppSettings.normalizedCutoffTime(cutoffTimeText)
         if !parsedPresets.isEmpty {
             finalSettings.quickHourPresets = Array(parsedPresets.prefix(8))
         }
