@@ -650,16 +650,14 @@ button:focus-visible {
 }
 
 .day-badge {
-  font-size: 8.5px;
+  font-size: 7.8px;
   font-weight: 700;
   line-height: 1.1;
-  padding: 1px 3.5px;
+  padding: 1px 2.5px;
   border-radius: 3.5px;
   color: #fff;
   white-space: nowrap;
-  max-width: 34px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex-shrink: 0;
 }
 
 .day-badge.special-text {
@@ -1210,7 +1208,9 @@ button:focus-visible {
 }
 
 .settings-inline-input.wide {
-  width: 168px;
+  flex: 1;
+  min-width: 0;
+  width: auto;
   color: var(--text-primary);
   font-weight: 500;
 }
