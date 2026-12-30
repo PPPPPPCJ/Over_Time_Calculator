@@ -193,13 +193,14 @@
 
   function syncThemeColorMeta() {
     const meta = document.getElementById("meta-theme-color");
+    document.documentElement.classList.toggle("poster-open", Boolean(ui.posterVisible));
     if (!meta) return;
     if (ui.posterVisible) {
       meta.setAttribute("content", "#070B1C");
       return;
     }
     const isDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-    meta.setAttribute("content", isDark ? "#101012" : "#1256D0");
+    meta.setAttribute("content", isDark ? "#000000" : "#F2F2F7");
   }
 
   function showLaunchPoster(isPreview = false) {

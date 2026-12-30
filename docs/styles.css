@@ -4,12 +4,12 @@
   --bg-tertiary: #f4f5f8;
   --bg-fill: rgba(120, 120, 128, 0.12);
   --bg-fill-strong: rgba(120, 120, 128, 0.2);
-  --nav-bg: linear-gradient(180deg, #1256d0 0%, #0a74f6 100%);
-  --nav-fg: #ffffff;
-  --nav-fg-muted: rgba(255, 255, 255, 0.86);
-  --nav-btn-hover: rgba(255, 255, 255, 0.18);
-  --nav-border: rgba(255, 255, 255, 0.16);
-  --tab-bg: rgba(249, 249, 251, 0.88);
+  --nav-bg: rgba(242, 242, 247, 0.94);
+  --nav-fg: #1c1c1e;
+  --nav-fg-muted: #6c6c70;
+  --nav-btn-hover: rgba(120, 120, 128, 0.14);
+  --nav-border: rgba(60, 60, 67, 0.14);
+  --tab-bg: rgba(249, 249, 251, 0.92);
   --separator: rgba(60, 60, 67, 0.14);
   --border-subtle: rgba(60, 60, 67, 0.08);
   --text-primary: #1c1c1e;
@@ -45,12 +45,12 @@
     --bg-tertiary: #2c2c2e;
     --bg-fill: rgba(120, 120, 128, 0.24);
     --bg-fill-strong: rgba(120, 120, 128, 0.36);
-    --nav-bg: rgba(16, 16, 18, 0.88);
+    --nav-bg: rgba(0, 0, 0, 0.92);
     --nav-fg: #f5f5f7;
-    --nav-fg-muted: rgba(245, 245, 247, 0.72);
+    --nav-fg-muted: #98989d;
     --nav-btn-hover: rgba(255, 255, 255, 0.12);
     --nav-border: rgba(255, 255, 255, 0.13);
-    --tab-bg: rgba(22, 22, 24, 0.9);
+    --tab-bg: rgba(22, 22, 24, 0.92);
     --separator: rgba(255, 255, 255, 0.13);
     --border-subtle: rgba(255, 255, 255, 0.08);
     --text-primary: #f5f5f7;
@@ -87,6 +87,11 @@ html, body {
   -webkit-font-smoothing: antialiased;
   touch-action: manipulation;
   overscroll-behavior-y: none;
+}
+
+html.poster-open,
+html.poster-open body {
+  background: #070b1c;
 }
 
 button, input, select {
@@ -179,7 +184,7 @@ button:focus-visible {
 }
 
 .top-nav .nav-text-btn {
-  color: var(--nav-fg);
+  color: var(--blue);
 }
 
 .nav-icon-btn {
@@ -198,12 +203,12 @@ button:focus-visible {
 }
 
 .nav-icon-btn.active {
-  color: #ffffff;
-  background: var(--nav-btn-hover);
+  color: var(--blue);
+  background: var(--blue-soft);
 }
 
 .nav-icon-btn.warn {
-  color: #ffd60a;
+  color: var(--orange);
 }
 
 .nav-icon-btn svg {
@@ -1351,7 +1356,9 @@ button:focus-visible {
 .poster-scrim {
   position: absolute;
   inset: 0;
-  background: radial-gradient(circle at 50% 35%, rgba(9, 14, 34, 0.34), transparent 62%);
+  background:
+    linear-gradient(to bottom, #070b1c 0%, rgba(7, 11, 28, 0.72) 5%, transparent 18%),
+    radial-gradient(circle at 50% 35%, rgba(9, 14, 34, 0.34), transparent 62%);
 }
 
 .poster-content {
