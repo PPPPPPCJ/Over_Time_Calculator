@@ -272,6 +272,9 @@ final class iOSViewModel {
         let recordedDay = selectedDateKey.dropFirst(5)
         var entry = selectedEntry
         entry.overtimeMinutes = max(0, Int((hours * 60.0).rounded()))
+        if entry.overtimeMinutes == 0 {
+            entry.convertOvertimeToCompOff = false
+        }
         entry.startTime = nil
         entry.endTime = nil
         entry.crossesMidnight = false
@@ -292,11 +295,28 @@ final class iOSViewModel {
     func adjustMinutes(by delta: Int) {
         var entry = selectedEntry
         entry.overtimeMinutes = max(0, min(24 * 60, entry.overtimeMinutes + delta))
+        if entry.overtimeMinutes == 0 {
+            entry.convertOvertimeToCompOff = false
+        }
         entry.startTime = nil
         entry.endTime = nil
         store.upsertEntry(entry)
         syncFromStore(triggerCloudSync: true)
         hapticLight()
+    }
+
+    func toggleSelectedConvertToCompOff() {
+        var entry = selectedEntry
+        guard entry.overtimeMinutes > 0 else { return }
+        entry.convertOvertimeToCompOff.toggle()
+        store.upsertEntry(entry)
+        syncFromStore(triggerCloudSync: true)
+        hapticLight()
+        if entry.convertOvertimeToCompOff {
+            showToast("当天加班已转为调休（不算加班费，不占月度计薪上限）")
+        } else {
+            showToast("已恢复当天加班计薪")
+        }
     }
 
     func setRateType(_ rateType: OvertimeRateType) {

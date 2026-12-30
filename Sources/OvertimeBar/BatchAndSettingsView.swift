@@ -245,6 +245,44 @@ struct SettingsPanelView: View {
                         }
 
                         Divider()
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("月度计薪加班上限（小时，0=不限）")
+                                    .font(.system(size: 12))
+                                Spacer()
+                                TextField("", value: $draft.monthlyPaidOvertimeCapHours, format: .number)
+                                    .textFieldStyle(.roundedBorder)
+                                    .multilineTextAlignment(.trailing)
+                                    .frame(width: 72)
+                                    .font(.system(size: 12, design: .monospaced))
+                            }
+                            HStack(spacing: 6) {
+                                ForEach([(0.0, "无上限"), (36.0, "36h"), (60.0, "60h")], id: \.0) { val, label in
+                                    let active = abs(draft.monthlyPaidOvertimeCapHours - val) < 0.01
+                                    Button {
+                                        draft.monthlyPaidOvertimeCapHours = val
+                                    } label: {
+                                        Text(label)
+                                            .font(.system(size: 11, weight: active ? .bold : .medium))
+                                            .foregroundStyle(active ? .white : .primary)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 4)
+                                            .background(
+                                                Capsule().fill(active ? Color.blue : Color.secondary.opacity(0.14))
+                                            )
+                                            .contentShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                Spacer()
+                            }
+                            Text("法定节假日(3x)必算加班费并计入上限；平时/周末超出部分不算钱，自动转入可调休余额。")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        Divider()
                         numberRow("每月固定津贴（全勤/餐补，元）", value: $draft.fixedMonthlyAllowance)
                         numberRow("每月固定扣款（五险一金等，元）", value: $draft.fixedMonthlyDeduction)
                     }

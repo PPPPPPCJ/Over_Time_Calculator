@@ -99,9 +99,11 @@ struct iOSCalendarView: View {
                     Image(systemName: "lock.fill")
                         .font(.system(size: 11))
                         .foregroundStyle(.teal)
-                    Text("已锁当期历史费率（底薪 ¥\(OvertimeCalculator.formatMoney(cfg.baseSalary))）")
+                    let capSuffix = s.paidCapMinutes > 0 ? " · 上限 \(OvertimeCalculator.formatHours(s.paidCapMinutes))h" : ""
+                    Text("已锁当期历史费率（底薪 ¥\(OvertimeCalculator.formatMoney(cfg.baseSalary))\(capSuffix)）")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(.teal)
+                        .lineLimit(1)
                     Spacer()
                     Button("按新费率重算") {
                         vm.unlockCurrentCycleRate()
@@ -161,32 +163,104 @@ struct iOSCalendarView: View {
                 }
             }
 
-            VStack(spacing: 5) {
-                HStack(spacing: 4) {
-                    Text("平时 \(OvertimeCalculator.formatHours(s.weekdayMinutes))h · 周末 \(OvertimeCalculator.formatHours(s.weekendMinutes))h · 节日 \(OvertimeCalculator.formatHours(s.holidayMinutes))h")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    if s.cycleCompOffUsedMinutes > 0 && cfg.mode != .compOff {
-                        Text("· 调休-\(OvertimeCalculator.formatHours(s.cycleCompOffUsedMinutes))h")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.purple)
-                    }
-                    Spacer()
-                    let pct = Int((s.healthUsageRatio * 100).rounded())
-                    Text("\(pct)% / \(Int(cfg.monthlyHealthLimitHours))h")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(healthColor(s.healthLevel))
-                }
+            if cfg.mode != .compOff && s.paidCapMinutes > 0 {
+                let denom = max(Double(s.paidCapMinutes), Double(s.paidOvertimeMinutes + s.cycleCompOffEarnedMinutes), 1.0)
+                let paidFrac = min(1.0, max(0.0, Double(s.paidOvertimeMinutes) / denom))
+                let compFrac = min(1.0 - paidFrac, max(0.0, Double(s.cycleCompOffEarnedMinutes) / denom))
 
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.secondary.opacity(0.16))
-                        Capsule()
-                            .fill(healthColor(s.healthLevel))
-                            .frame(width: geo.size.width * min(1.0, max(0.0, s.healthUsageRatio)))
+                VStack(spacing: 5) {
+                    HStack(spacing: 4) {
+                        Text("平时 \(OvertimeCalculator.formatHours(s.weekdayMinutes))h · 周末 \(OvertimeCalculator.formatHours(s.weekendMinutes))h · 节日 \(OvertimeCalculator.formatHours(s.holidayMinutes))h")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer()
+                        HStack(spacing: 4) {
+                            Text("计薪 \(OvertimeCalculator.formatHours(s.paidOvertimeMinutes))/\(OvertimeCalculator.formatHours(s.paidCapMinutes))h")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(s.paidOvertimeMinutes >= s.paidCapMinutes ? Color.orange : Color.blue)
+                            if s.cycleCompOffEarnedMinutes > 0 {
+                                Text("· 转+\(OvertimeCalculator.formatHours(s.cycleCompOffEarnedMinutes))h")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.purple)
+                            }
+                        }
                     }
+
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.secondary.opacity(0.16))
+                            HStack(spacing: s.paidOvertimeMinutes > 0 && s.cycleCompOffEarnedMinutes > 0 ? 1.5 : 0) {
+                                if paidFrac > 0 {
+                                    Rectangle()
+                                        .fill(Color.blue)
+                                        .frame(width: geo.size.width * paidFrac)
+                                }
+                                if compFrac > 0 {
+                                    Rectangle()
+                                        .fill(Color.purple)
+                                        .frame(width: geo.size.width * compFrac)
+                                }
+                            }
+                            .clipShape(Capsule())
+                        }
+                    }
+                    .frame(height: 6)
                 }
-                .frame(height: 6)
+            } else {
+                VStack(spacing: 5) {
+                    HStack(spacing: 4) {
+                        Text("平时 \(OvertimeCalculator.formatHours(s.weekdayMinutes))h · 周末 \(OvertimeCalculator.formatHours(s.weekendMinutes))h · 节日 \(OvertimeCalculator.formatHours(s.holidayMinutes))h")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        if s.cycleCompOffUsedMinutes > 0 && cfg.mode != .compOff {
+                            Text("· 调休-\(OvertimeCalculator.formatHours(s.cycleCompOffUsedMinutes))h")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.purple)
+                        }
+                        Spacer()
+                        let pct = Int((s.healthUsageRatio * 100).rounded())
+                        Text("\(pct)% / \(Int(cfg.monthlyHealthLimitHours))h")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(healthColor(s.healthLevel))
+                    }
+
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.secondary.opacity(0.16))
+                            Capsule()
+                                .fill(healthColor(s.healthLevel))
+                                .frame(width: geo.size.width * min(1.0, max(0.0, s.healthUsageRatio)))
+                        }
+                    }
+                    .frame(height: 6)
+                }
+            }
+
+            if cfg.mode != .compOff && (s.paidCapMinutes > 0 || s.cycleCompOffEarnedMinutes > 0 || s.cycleCompOffUsedMinutes > 0 || s.allTimeRemainingCompOffMinutes != 0) {
+                let remainMin = s.allTimeRemainingCompOffMinutes
+                let remainDays = Double(remainMin) / (cfg.hoursPerWorkday * 60.0)
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.purple)
+                    Text("转调 +\(OvertimeCalculator.formatHours(s.cycleCompOffEarnedMinutes))h · 已休 -\(OvertimeCalculator.formatHours(s.cycleCompOffUsedMinutes))h")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.purple)
+                        .lineLimit(1)
+                    Spacer()
+                    Text("可调休 \(OvertimeCalculator.formatHours(remainMin))h (\(String(format: "%.2f", remainDays))天)")
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(remainMin >= 0 ? Color.purple : Color.red)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color.purple.opacity(0.09))
+                )
             }
         }
         .padding(14)
@@ -255,6 +329,7 @@ struct iOSCalendarView: View {
             }
 
             LazyVGrid(columns: columns, spacing: 5) {
+                let allocations = vm.cycleSummary.entryAllocations
                 ForEach(Array(vm.gridDays.enumerated()), id: \.offset) { _, dateOpt in
                     if let date = dateOpt {
                         let key = DateKeyHelper.dateKey(from: date)
@@ -262,6 +337,7 @@ struct iOSCalendarView: View {
                             date: date,
                             dateKey: key,
                             entry: vm.entries[key],
+                            allocation: allocations[key],
                             settings: vm.effectiveCycleSettings,
                             isToday: key == vm.todayKey,
                             isSelected: key == vm.selectedDateKey,
@@ -306,6 +382,7 @@ private struct iOSDayCell: View {
     let date: Date
     let dateKey: String
     let entry: DailyEntry?
+    let allocation: EntryPayAllocation?
     let settings: AppSettings
     let isToday: Bool
     let isSelected: Bool
@@ -368,22 +445,39 @@ private struct iOSDayCell: View {
             Spacer(minLength: 0)
 
             if let e = entry, e.overtimeMinutes > 0 {
+                let isFullCompOff = settings.mode != .compOff && (allocation?.isFullyConvertedToCompOff ?? e.convertOvertimeToCompOff)
+                let isPartialCompOff = settings.mode != .compOff && (allocation?.isPartiallyConvertedToCompOff ?? false)
+
                 Text("+\(OvertimeCalculator.formatHours(e.overtimeMinutes))h")
                     .font(.system(size: 11.5, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(rateColor(e.rateType))
+                    .foregroundStyle(isFullCompOff ? Color.purple : rateColor(e.rateType))
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
 
-                if settings.showMoneyOnCalendar && settings.mode != .compOff {
-                    let pay = OvertimeCalculator.payForEntry(e, settings: settings)
-                    if pay > 0 {
-                        Text("¥\(Int(pay.rounded()))")
-                            .font(.system(size: 9))
+                if settings.mode != .compOff {
+                    if isFullCompOff {
+                        Text("转调休")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(.purple)
+                            .lineLimit(1)
+                    } else if isPartialCompOff, let alloc = allocation {
+                        Text(settings.showMoneyOnCalendar ? "¥\(Int(alloc.pay.rounded()))·调" : "含转调")
+                            .font(.system(size: 8.5, weight: .semibold))
                             .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.purple)
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
+                    } else if settings.showMoneyOnCalendar {
+                        let pay = allocation?.pay ?? OvertimeCalculator.payForEntry(e, settings: settings)
+                        if pay > 0 {
+                            Text("¥\(Int(pay.rounded()))")
+                                .font(.system(size: 9))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                        }
                     }
                 }
             } else if let e = entry, e.compOffUsedMinutes > 0 {
@@ -410,7 +504,12 @@ private struct iOSDayCell: View {
 
     private var cellBackground: Color {
         if isSelected { return Color.blue.opacity(0.13) }
-        if let e = entry, e.overtimeMinutes > 0 { return rateColor(e.rateType).opacity(0.08) }
+        if let e = entry, e.overtimeMinutes > 0 {
+            if settings.mode != .compOff && (allocation?.isFullyConvertedToCompOff ?? e.convertOvertimeToCompOff) {
+                return Color.purple.opacity(0.09)
+            }
+            return rateColor(e.rateType).opacity(0.08)
+        }
         if let e = entry, e.compOffUsedMinutes > 0 { return Color.purple.opacity(0.09) }
         return Color(.tertiarySystemGroupedBackground).opacity(0.6)
     }
@@ -464,6 +563,7 @@ private struct iOSQuickDayEditor: View {
     var body: some View {
         let entry = vm.selectedEntry
         let eff = vm.effectiveCycleSettings
+        let alloc = vm.cycleSummary.entryAllocations[entry.dateKey]
         let dateObj = DateKeyHelper.date(fromKey: vm.selectedDateKey) ?? Date()
         let special = HolidayCalendar.info(forDateKey: vm.selectedDateKey)
         let specialSuffix = special.map { " · \($0.name)" } ?? ""
@@ -538,10 +638,23 @@ private struct iOSQuickDayEditor: View {
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .foregroundStyle(.blue)
                 if eff.mode != .compOff && entry.overtimeMinutes > 0 {
-                    let pay = OvertimeCalculator.payForEntry(entry, settings: eff)
-                    Text("· ¥\(OvertimeCalculator.formatMoney(pay))")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(.orange)
+                    let pay = alloc?.pay ?? OvertimeCalculator.payForEntry(entry, settings: eff)
+                    if alloc?.isFullyConvertedToCompOff == true || entry.convertOvertimeToCompOff {
+                        Text(entry.convertOvertimeToCompOff ? "· 手动转调 ¥0" : "· 超额转调 ¥0")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundStyle(.purple)
+                    } else if let a = alloc, a.isPartiallyConvertedToCompOff {
+                        Text("· ¥\(OvertimeCalculator.formatMoney(pay))")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.orange)
+                        Text("· 转+\(OvertimeCalculator.formatHours(a.compOffEarnedMinutes))h")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.purple)
+                    } else {
+                        Text("· ¥\(OvertimeCalculator.formatMoney(pay))")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(.orange)
+                    }
                 }
                 if entry.compOffUsedMinutes > 0 {
                     Text("· 调休-\(OvertimeCalculator.formatHours(entry.compOffUsedMinutes))h")
@@ -629,6 +742,56 @@ private struct iOSQuickDayEditor: View {
                     }
                     .buttonStyle(.borderedProminent)
                 }
+            }
+
+            if eff.mode != .compOff && entry.overtimeMinutes > 0 {
+                HStack(spacing: 8) {
+                    Image(systemName: entry.convertOvertimeToCompOff ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.triangle.2.circlepath")
+                        .font(.system(size: 13))
+                        .foregroundStyle(entry.convertOvertimeToCompOff || (alloc?.overflowCompOffMinutes ?? 0) > 0 ? Color.purple : Color.secondary)
+                    if entry.convertOvertimeToCompOff {
+                        Text("已手动转调休（¥0，不占计薪上限）")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.purple)
+                            .lineLimit(1)
+                    } else if let a = alloc, a.overflowCompOffMinutes > 0 {
+                        if a.paidMinutes > 0 {
+                            Text("超上限：计薪 \(OvertimeCalculator.formatHours(a.paidMinutes))h · 转调 \(OvertimeCalculator.formatHours(a.overflowCompOffMinutes))h")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.purple)
+                                .lineLimit(1)
+                        } else {
+                            Text("已达月计薪上限，当日 \(OvertimeCalculator.formatHours(a.overflowCompOffMinutes))h 自动转调")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.purple)
+                                .lineLimit(1)
+                        }
+                    } else {
+                        Text("不计加班费？可将当天加班直接转为调休")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Button {
+                        vm.toggleSelectedConvertToCompOff()
+                    } label: {
+                        Text(entry.convertOvertimeToCompOff ? "已转调休 ✓" : "转为调休")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(entry.convertOvertimeToCompOff ? .white : .purple)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(entry.convertOvertimeToCompOff ? Color.purple : Color.purple.opacity(0.14)))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(entry.convertOvertimeToCompOff || (alloc?.overflowCompOffMinutes ?? 0) > 0 ? Color.purple.opacity(0.09) : Color(.tertiarySystemGroupedBackground))
+                )
             }
 
             DisclosureGroup(extrasHeaderTitle(for: entry), isExpanded: $showMoreDetails) {

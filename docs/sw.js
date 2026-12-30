@@ -1,4 +1,4 @@
-const CACHE_NAME = "overtimebar-pwa-v1.5.1";
+const CACHE_NAME = "overtimebar-pwa-v1.6.0";
 const CORE_ASSETS = [
   "./",
   "./index.html",

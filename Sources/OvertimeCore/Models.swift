@@ -133,6 +133,7 @@ public struct DailyEntry: Codable, Equatable, Sendable, Identifiable {
     public var shiftTag: ShiftTag
     public var compOffUsedMinutes: Int        // 当日请调休消耗的分钟数
     public var compOffUsedIsAutoFilled: Bool  // true 表示由点击「调休」班次自动填入，改回其他班次时自动撤销
+    public var convertOvertimeToCompOff: Bool // true 表示当日加班手动选择转调休（不计加班费、不占月计薪上限）
     public var startTime: String?             // 可选 HH:MM
     public var endTime: String?               // 可选 HH:MM
     public var crossesMidnight: Bool
@@ -149,6 +150,7 @@ public struct DailyEntry: Codable, Equatable, Sendable, Identifiable {
         shiftTag: ShiftTag = .normal,
         compOffUsedMinutes: Int = 0,
         compOffUsedIsAutoFilled: Bool = false,
+        convertOvertimeToCompOff: Bool = false,
         startTime: String? = nil,
         endTime: String? = nil,
         crossesMidnight: Bool = false,
@@ -164,6 +166,7 @@ public struct DailyEntry: Codable, Equatable, Sendable, Identifiable {
         self.shiftTag = shiftTag
         self.compOffUsedMinutes = max(0, compOffUsedMinutes)
         self.compOffUsedIsAutoFilled = self.compOffUsedMinutes > 0 ? compOffUsedIsAutoFilled : false
+        self.convertOvertimeToCompOff = self.overtimeMinutes > 0 ? convertOvertimeToCompOff : false
         self.startTime = startTime
         self.endTime = endTime
         self.crossesMidnight = crossesMidnight
@@ -183,6 +186,7 @@ public struct DailyEntry: Codable, Equatable, Sendable, Identifiable {
         let shiftTag = try c.decodeIfPresent(ShiftTag.self, forKey: .shiftTag) ?? .normal
         let compOffUsedMinutes = try c.decodeIfPresent(Int.self, forKey: .compOffUsedMinutes) ?? 0
         let compOffUsedIsAutoFilled = try c.decodeIfPresent(Bool.self, forKey: .compOffUsedIsAutoFilled) ?? false
+        let convertOvertimeToCompOff = try c.decodeIfPresent(Bool.self, forKey: .convertOvertimeToCompOff) ?? false
         let startTime = try c.decodeIfPresent(String.self, forKey: .startTime)
         let endTime = try c.decodeIfPresent(String.self, forKey: .endTime)
         let crossesMidnight = try c.decodeIfPresent(Bool.self, forKey: .crossesMidnight) ?? false
@@ -199,6 +203,7 @@ public struct DailyEntry: Codable, Equatable, Sendable, Identifiable {
             shiftTag: shiftTag,
             compOffUsedMinutes: compOffUsedMinutes,
             compOffUsedIsAutoFilled: compOffUsedIsAutoFilled,
+            convertOvertimeToCompOff: convertOvertimeToCompOff,
             startTime: startTime,
             endTime: endTime,
             crossesMidnight: crossesMidnight,
@@ -309,6 +314,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var hourlyModeUsesMultipliers: Bool     // 小时工模式是否叠加倍率
     public var hoursPerWorkday: Double             // 每日标准工时，默认 8.0
     public var monthlyHealthLimitHours: Double     // 默认 36.0
+    public var monthlyPaidOvertimeCapHours: Double // 月度计薪加班上限（0 = 无上限；如 36 或 60，超出自动转调休不算钱）
     public var fixedMonthlyAllowance: Double       // 月固定补贴（全勤/房补等）
     public var fixedMonthlyDeduction: Double       // 月固定扣款（五险一金等）
     public var quickHourPresets: [Double]          // 3 秒快捷小时按钮
@@ -336,6 +342,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         hourlyModeUsesMultipliers: false,
         hoursPerWorkday: 8.0,
         monthlyHealthLimitHours: 36.0,
+        monthlyPaidOvertimeCapHours: 0.0,
         fixedMonthlyAllowance: 0,
         fixedMonthlyDeduction: 0,
         quickHourPresets: [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 8.0],
@@ -364,6 +371,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         hourlyModeUsesMultipliers: Bool,
         hoursPerWorkday: Double,
         monthlyHealthLimitHours: Double,
+        monthlyPaidOvertimeCapHours: Double = 0.0,
         fixedMonthlyAllowance: Double,
         fixedMonthlyDeduction: Double,
         quickHourPresets: [Double],
@@ -390,6 +398,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.hourlyModeUsesMultipliers = hourlyModeUsesMultipliers
         self.hoursPerWorkday = min(24, max(1, hoursPerWorkday))
         self.monthlyHealthLimitHours = min(300, max(1, monthlyHealthLimitHours))
+        self.monthlyPaidOvertimeCapHours = min(300, max(0, monthlyPaidOvertimeCapHours))
         self.fixedMonthlyAllowance = max(0, fixedMonthlyAllowance)
         self.fixedMonthlyDeduction = max(0, fixedMonthlyDeduction)
         self.quickHourPresets = quickHourPresets.isEmpty ? [1.0, 2.0, 3.0] : quickHourPresets
@@ -422,6 +431,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             hourlyModeUsesMultipliers: try c.decodeIfPresent(Bool.self, forKey: .hourlyModeUsesMultipliers) ?? d.hourlyModeUsesMultipliers,
             hoursPerWorkday: try c.decodeIfPresent(Double.self, forKey: .hoursPerWorkday) ?? d.hoursPerWorkday,
             monthlyHealthLimitHours: try c.decodeIfPresent(Double.self, forKey: .monthlyHealthLimitHours) ?? d.monthlyHealthLimitHours,
+            monthlyPaidOvertimeCapHours: try c.decodeIfPresent(Double.self, forKey: .monthlyPaidOvertimeCapHours) ?? d.monthlyPaidOvertimeCapHours,
             fixedMonthlyAllowance: try c.decodeIfPresent(Double.self, forKey: .fixedMonthlyAllowance) ?? d.fixedMonthlyAllowance,
             fixedMonthlyDeduction: try c.decodeIfPresent(Double.self, forKey: .fixedMonthlyDeduction) ?? d.fixedMonthlyDeduction,
             quickHourPresets: try c.decodeIfPresent([Double].self, forKey: .quickHourPresets) ?? d.quickHourPresets,
@@ -494,6 +504,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             holidayMultiplier: holidayMultiplier,
             hourlyModeUsesMultipliers: hourlyModeUsesMultipliers,
             hoursPerWorkday: hoursPerWorkday,
+            monthlyPaidOvertimeCapHours: monthlyPaidOvertimeCapHours,
             fixedMonthlyAllowance: fixedMonthlyAllowance,
             fixedMonthlyDeduction: fixedMonthlyDeduction,
             lockedAt: lockedAt
@@ -511,6 +522,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         copy.holidayMultiplier = snap.holidayMultiplier
         copy.hourlyModeUsesMultipliers = snap.hourlyModeUsesMultipliers
         copy.hoursPerWorkday = snap.hoursPerWorkday
+        copy.monthlyPaidOvertimeCapHours = snap.monthlyPaidOvertimeCapHours
         copy.fixedMonthlyAllowance = snap.fixedMonthlyAllowance
         copy.fixedMonthlyDeduction = snap.fixedMonthlyDeduction
         return copy
@@ -526,6 +538,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             && abs(holidayMultiplier - other.holidayMultiplier) < 0.001
             && hourlyModeUsesMultipliers == other.hourlyModeUsesMultipliers
             && abs(hoursPerWorkday - other.hoursPerWorkday) < 0.001
+            && abs(monthlyPaidOvertimeCapHours - other.monthlyPaidOvertimeCapHours) < 0.001
             && abs(fixedMonthlyAllowance - other.fixedMonthlyAllowance) < 0.001
             && abs(fixedMonthlyDeduction - other.fixedMonthlyDeduction) < 0.001
     }
@@ -542,6 +555,7 @@ public struct CycleRateSnapshot: Codable, Equatable, Sendable {
     public var holidayMultiplier: Double
     public var hourlyModeUsesMultipliers: Bool
     public var hoursPerWorkday: Double
+    public var monthlyPaidOvertimeCapHours: Double
     public var fixedMonthlyAllowance: Double
     public var fixedMonthlyDeduction: Double
     public var lockedAt: Date
@@ -556,6 +570,7 @@ public struct CycleRateSnapshot: Codable, Equatable, Sendable {
         holidayMultiplier: Double,
         hourlyModeUsesMultipliers: Bool,
         hoursPerWorkday: Double,
+        monthlyPaidOvertimeCapHours: Double = 0.0,
         fixedMonthlyAllowance: Double,
         fixedMonthlyDeduction: Double,
         lockedAt: Date = Date()
@@ -569,9 +584,30 @@ public struct CycleRateSnapshot: Codable, Equatable, Sendable {
         self.holidayMultiplier = holidayMultiplier
         self.hourlyModeUsesMultipliers = hourlyModeUsesMultipliers
         self.hoursPerWorkday = hoursPerWorkday
+        self.monthlyPaidOvertimeCapHours = min(300, max(0, monthlyPaidOvertimeCapHours))
         self.fixedMonthlyAllowance = fixedMonthlyAllowance
         self.fixedMonthlyDeduction = fixedMonthlyDeduction
         self.lockedAt = lockedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AppSettings.default
+        self.init(
+            mode: try c.decodeIfPresent(AccountingMode.self, forKey: .mode) ?? d.mode,
+            baseSalary: try c.decodeIfPresent(Double.self, forKey: .baseSalary) ?? d.baseSalary,
+            useCustomHourlyRate: try c.decodeIfPresent(Bool.self, forKey: .useCustomHourlyRate) ?? d.useCustomHourlyRate,
+            customHourlyRate: try c.decodeIfPresent(Double.self, forKey: .customHourlyRate) ?? d.customHourlyRate,
+            weekdayMultiplier: try c.decodeIfPresent(Double.self, forKey: .weekdayMultiplier) ?? d.weekdayMultiplier,
+            weekendMultiplier: try c.decodeIfPresent(Double.self, forKey: .weekendMultiplier) ?? d.weekendMultiplier,
+            holidayMultiplier: try c.decodeIfPresent(Double.self, forKey: .holidayMultiplier) ?? d.holidayMultiplier,
+            hourlyModeUsesMultipliers: try c.decodeIfPresent(Bool.self, forKey: .hourlyModeUsesMultipliers) ?? d.hourlyModeUsesMultipliers,
+            hoursPerWorkday: try c.decodeIfPresent(Double.self, forKey: .hoursPerWorkday) ?? d.hoursPerWorkday,
+            monthlyPaidOvertimeCapHours: try c.decodeIfPresent(Double.self, forKey: .monthlyPaidOvertimeCapHours) ?? 0.0,
+            fixedMonthlyAllowance: try c.decodeIfPresent(Double.self, forKey: .fixedMonthlyAllowance) ?? d.fixedMonthlyAllowance,
+            fixedMonthlyDeduction: try c.decodeIfPresent(Double.self, forKey: .fixedMonthlyDeduction) ?? d.fixedMonthlyDeduction,
+            lockedAt: try c.decodeIfPresent(Date.self, forKey: .lockedAt) ?? Date()
+        )
     }
 }
 
@@ -668,9 +704,50 @@ public struct PayCycleRange: Equatable, Sendable {
     }
 }
 
+public struct EntryPayAllocation: Equatable, Sendable {
+    public let dateKey: String
+    public let totalOvertimeMinutes: Int
+    public let paidMinutes: Int
+    public let manualCompOffMinutes: Int
+    public let overflowCompOffMinutes: Int
+    public let pay: Double
+
+    public init(
+        dateKey: String,
+        totalOvertimeMinutes: Int,
+        paidMinutes: Int,
+        manualCompOffMinutes: Int,
+        overflowCompOffMinutes: Int,
+        pay: Double
+    ) {
+        self.dateKey = dateKey
+        self.totalOvertimeMinutes = totalOvertimeMinutes
+        self.paidMinutes = paidMinutes
+        self.manualCompOffMinutes = manualCompOffMinutes
+        self.overflowCompOffMinutes = overflowCompOffMinutes
+        self.pay = pay
+    }
+
+    public var compOffEarnedMinutes: Int {
+        manualCompOffMinutes + overflowCompOffMinutes
+    }
+
+    public var isFullyConvertedToCompOff: Bool {
+        totalOvertimeMinutes > 0 && paidMinutes == 0
+    }
+
+    public var isPartiallyConvertedToCompOff: Bool {
+        paidMinutes > 0 && compOffEarnedMinutes > 0
+    }
+}
+
 public struct CycleSummary: Equatable, Sendable {
     public let cycle: PayCycleRange
     public let totalOvertimeMinutes: Int
+    public let paidOvertimeMinutes: Int
+    public let manualCompOffEarnedMinutes: Int
+    public let overflowCompOffEarnedMinutes: Int
+    public let paidCapHours: Double
     public let weekdayMinutes: Int
     public let weekendMinutes: Int
     public let holidayMinutes: Int
@@ -688,10 +765,15 @@ public struct CycleSummary: Equatable, Sendable {
     public let healthLevel: HealthLevel
     public let isRateLocked: Bool
     public let effectiveBaseSalary: Double
+    public let entryAllocations: [String: EntryPayAllocation]
 
     public init(
         cycle: PayCycleRange,
         totalOvertimeMinutes: Int,
+        paidOvertimeMinutes: Int? = nil,
+        manualCompOffEarnedMinutes: Int = 0,
+        overflowCompOffEarnedMinutes: Int = 0,
+        paidCapHours: Double = 0,
         weekdayMinutes: Int,
         weekendMinutes: Int,
         holidayMinutes: Int,
@@ -708,10 +790,15 @@ public struct CycleSummary: Equatable, Sendable {
         healthUsageRatio: Double,
         healthLevel: HealthLevel,
         isRateLocked: Bool = false,
-        effectiveBaseSalary: Double = 0
+        effectiveBaseSalary: Double = 0,
+        entryAllocations: [String: EntryPayAllocation] = [:]
     ) {
         self.cycle = cycle
         self.totalOvertimeMinutes = totalOvertimeMinutes
+        self.paidOvertimeMinutes = paidOvertimeMinutes ?? totalOvertimeMinutes
+        self.manualCompOffEarnedMinutes = manualCompOffEarnedMinutes
+        self.overflowCompOffEarnedMinutes = overflowCompOffEarnedMinutes
+        self.paidCapHours = paidCapHours
         self.weekdayMinutes = weekdayMinutes
         self.weekendMinutes = weekendMinutes
         self.holidayMinutes = holidayMinutes
@@ -729,10 +816,15 @@ public struct CycleSummary: Equatable, Sendable {
         self.healthLevel = healthLevel
         self.isRateLocked = isRateLocked
         self.effectiveBaseSalary = effectiveBaseSalary
+        self.entryAllocations = entryAllocations
     }
 
     public var totalOvertimeHours: Double {
         OvertimeCalculator.round2(Double(totalOvertimeMinutes) / 60.0)
+    }
+
+    public var paidCapMinutes: Int {
+        paidCapHours > 0 ? Int((paidCapHours * 60.0).rounded()) : 0
     }
 }
 

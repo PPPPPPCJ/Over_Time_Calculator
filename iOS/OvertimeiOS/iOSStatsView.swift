@@ -72,6 +72,30 @@ struct iOSStatsView: View {
             Text("分类合计：平时 \(OvertimeCalculator.formatHours(ys.weekdayMinutes))h · 周末 \(OvertimeCalculator.formatHours(ys.weekendMinutes))h · 节假日 \(OvertimeCalculator.formatHours(ys.holidayMinutes))h")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
+
+            let cs = vm.cycleSummary
+            if cfg.mode != .compOff && (cfg.monthlyPaidOvertimeCapHours > 0 || cs.allTimeRemainingCompOffMinutes != 0 || cs.cycleCompOffEarnedMinutes > 0 || cs.cycleCompOffUsedMinutes > 0) {
+                let remainMin = cs.allTimeRemainingCompOffMinutes
+                let remainDays = Double(remainMin) / (cfg.hoursPerWorkday * 60.0)
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.purple)
+                    Text("累计可调休 \(OvertimeCalculator.formatHours(remainMin))h（\(String(format: "%.2f", remainDays))天）")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(remainMin >= 0 ? Color.purple : Color.red)
+                    Spacer()
+                    Text("本期转+\(OvertimeCalculator.formatHours(cs.cycleCompOffEarnedMinutes))h / 休-\(OvertimeCalculator.formatHours(cs.cycleCompOffUsedMinutes))h")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color.purple.opacity(0.09))
+                )
+            }
         }
         .padding(14)
         .background(
@@ -165,13 +189,14 @@ struct iOSStatsView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
             } else {
+                let allocations = vm.cycleSummary.entryAllocations
                 VStack(spacing: 8) {
                     ForEach(rows) { entry in
                         Button {
                             vm.selectedDateKey = entry.dateKey
                             vm.selectedTab = .calendar
                         } label: {
-                            ledgerRow(entry: entry, settings: eff)
+                            ledgerRow(entry: entry, allocation: allocations[entry.dateKey], settings: eff)
                         }
                         .buttonStyle(.plain)
                     }
@@ -185,11 +210,11 @@ struct iOSStatsView: View {
         )
     }
 
-    private func ledgerRow(entry: DailyEntry, settings: AppSettings) -> some View {
+    private func ledgerRow(entry: DailyEntry, allocation: EntryPayAllocation?, settings: AppSettings) -> some View {
         let dt = DateKeyHelper.date(fromKey: entry.dateKey) ?? Date()
         let wd = DateKeyHelper.weekdayChineseLabel(for: dt)
         let special = HolidayCalendar.info(forDateKey: entry.dateKey)
-        let pay = OvertimeCalculator.payForEntry(entry, settings: settings)
+        let pay = allocation?.pay ?? OvertimeCalculator.payForEntry(entry, settings: settings)
 
         return HStack {
             VStack(alignment: .leading, spacing: 3) {
@@ -228,20 +253,34 @@ struct iOSStatsView: View {
             VStack(alignment: .trailing, spacing: 2) {
                 HStack(spacing: 5) {
                     if entry.overtimeMinutes > 0 {
+                        let fullComp = settings.mode != .compOff && (allocation?.isFullyConvertedToCompOff ?? entry.convertOvertimeToCompOff)
                         Text("+\(OvertimeCalculator.formatHours(entry.overtimeMinutes))h · \(entry.rateType.shortLabel)\(String(format: "%.1fx", settings.multiplier(for: entry.rateType)))")
                             .font(.system(size: 13, weight: .bold, design: .rounded))
-                            .foregroundStyle(.blue)
+                            .foregroundStyle(fullComp ? Color.purple : Color.blue)
                     }
                     if entry.compOffUsedMinutes > 0 {
-                        Text("调休-\(OvertimeCalculator.formatHours(entry.compOffUsedMinutes))h")
+                        Text("已休-\(OvertimeCalculator.formatHours(entry.compOffUsedMinutes))h")
                             .font(.system(size: 12, weight: .bold, design: .rounded))
                             .foregroundStyle(.purple)
                     }
                 }
-                if settings.mode != .compOff && pay > 0 {
-                    Text("¥\(OvertimeCalculator.formatMoney(pay))")
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.orange)
+                if settings.mode != .compOff && entry.overtimeMinutes > 0 {
+                    HStack(spacing: 5) {
+                        if pay > 0 {
+                            Text("¥\(OvertimeCalculator.formatMoney(pay))")
+                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.orange)
+                        }
+                        if let a = allocation, a.manualCompOffMinutes > 0 {
+                            Text("手动转调+\(OvertimeCalculator.formatHours(a.manualCompOffMinutes))h")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundStyle(.purple)
+                        } else if let a = allocation, a.overflowCompOffMinutes > 0 {
+                            Text("超额转调+\(OvertimeCalculator.formatHours(a.overflowCompOffMinutes))h")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundStyle(.purple)
+                        }
+                    }
                 }
             }
         }

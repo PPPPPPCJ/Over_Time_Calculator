@@ -370,6 +370,7 @@
     const recordedDay = ui.selectedDateKey.slice(5);
     const entry = selectedEntry();
     entry.overtimeMinutes = Math.max(0, Math.round(hours * 60));
+    if (entry.overtimeMinutes === 0) entry.convertOvertimeToCompOff = false;
     entry.startTime = null;
     entry.endTime = null;
     entry.crossesMidnight = false;
@@ -390,9 +391,23 @@
   function adjustMinutes(delta) {
     const entry = selectedEntry();
     entry.overtimeMinutes = Math.max(0, Math.min(24 * 60, entry.overtimeMinutes + delta));
+    if (entry.overtimeMinutes === 0) entry.convertOvertimeToCompOff = false;
     entry.startTime = null;
     entry.endTime = null;
     upsertEntry(entry);
+    render();
+  }
+
+  function toggleSelectedConvertToCompOff() {
+    const entry = selectedEntry();
+    if (!entry || entry.overtimeMinutes <= 0) return;
+    entry.convertOvertimeToCompOff = !entry.convertOvertimeToCompOff;
+    upsertEntry(entry);
+    showToast(
+      entry.convertOvertimeToCompOff
+        ? "当天加班已转为调休（不算加班费，不占月度计薪上限）"
+        : "已恢复当天加班计薪"
+    );
     render();
   }
 
@@ -714,9 +729,10 @@
         </div>`;
     }
 
+    const lockCapSuffix = sum.paidCapMinutes > 0 ? ` · 上限 ${C.formatHours(sum.paidCapMinutes)}h` : "";
     const lockHtml = sum.isRateLocked
       ? `<div class="rate-lock-strip">
-          <span>🔒 已锁当期历史费率（底薪 ${moneyText(eff.baseSalary)}）</span>
+          <span>🔒 已锁当期历史费率（底薪 ${moneyText(eff.baseSalary)}${lockCapSuffix}）</span>
           <button id="btn-unlock-rate" type="button">按新费率重算</button>
         </div>`
       : "";
@@ -758,8 +774,18 @@
         const showMonthPrefix = !cyc.isNaturalMonth && dayNum === 1;
         const dayLabel = showMonthPrefix ? `${dt.getMonth() + 1}/1` : String(dayNum);
 
+        const alloc = sum.entryAllocations ? sum.entryAllocations[key] : null;
+        const isFullComp =
+          eff.mode !== "compOff" &&
+          e &&
+          e.overtimeMinutes > 0 &&
+          (alloc ? alloc.isFullyConvertedToCompOff : Boolean(e.convertOvertimeToCompOff));
+        const isPartialComp =
+          eff.mode !== "compOff" && e && e.overtimeMinutes > 0 && Boolean(alloc && alloc.isPartiallyConvertedToCompOff);
+
         let bgCls = "";
-        if (e && e.overtimeMinutes > 0) bgCls = `has-${e.rateType}`;
+        if (isFullComp) bgCls = "has-compoff";
+        else if (e && e.overtimeMinutes > 0) bgCls = `has-${e.rateType}`;
         else if (e && e.compOffUsedMinutes > 0) bgCls = "has-compoff";
 
         let badgeHtml = "";
@@ -781,11 +807,21 @@
 
         let bottomHtml = `<span class="day-hours">&nbsp;</span>`;
         if (e && e.overtimeMinutes > 0) {
-          const pay = C.payForEntry(e, eff);
-          const showPay = eff.showMoneyOnCalendar && eff.mode !== "compOff" && pay > 0;
+          const pay = alloc ? alloc.pay : C.payForEntry(e, eff);
+          const hoursColor = isFullComp ? "c-purple" : rateColorClass(e.rateType);
+          let subHtml = "";
+          if (eff.mode !== "compOff") {
+            if (isFullComp) {
+              subHtml = `<span class="day-compoff-mini">转调休</span>`;
+            } else if (isPartialComp) {
+              subHtml = `<span class="day-compoff-mini mono-num">${eff.showMoneyOnCalendar ? `${moneyText(pay, "¥", true)}·调` : "含转调"}</span>`;
+            } else if (eff.showMoneyOnCalendar && pay > 0) {
+              subHtml = `<span class="day-money mono-num">${moneyText(pay, "¥", true)}</span>`;
+            }
+          }
           bottomHtml = `
-            <span class="day-hours mono-num ${rateColorClass(e.rateType)}">+${C.formatHours(e.overtimeMinutes)}h</span>
-            ${showPay ? `<span class="day-money mono-num">${moneyText(pay, "¥", true)}</span>` : ""}`;
+            <span class="day-hours mono-num ${hoursColor}">+${C.formatHours(e.overtimeMinutes)}h</span>
+            ${subHtml}`;
         } else if (e && e.compOffUsedMinutes > 0) {
           bottomHtml = `<span class="day-compoff-text mono-num">休${C.formatHours(e.compOffUsedMinutes)}h</span>`;
         }
@@ -804,7 +840,94 @@
       .join("");
 
     // Quick Day Editor
-    const entryPay = C.payForEntry(entry, eff);
+    const entryAlloc = sum.entryAllocations ? sum.entryAllocations[entry.dateKey] : null;
+    const entryPay = entryAlloc ? entryAlloc.pay : C.payForEntry(entry, eff);
+    let editorPayStatusHtml = "";
+    if (eff.mode !== "compOff" && entry.overtimeMinutes > 0) {
+      if ((entryAlloc && entryAlloc.isFullyConvertedToCompOff) || entry.convertOvertimeToCompOff) {
+        editorPayStatusHtml = `<span class="c-purple mono-num" style="font-weight:700">· ${entry.convertOvertimeToCompOff ? "手动转调" : "超额转调"} ${moneyText(0)}</span>`;
+      } else if (entryAlloc && entryAlloc.isPartiallyConvertedToCompOff) {
+        editorPayStatusHtml = `<span class="c-orange mono-num" style="font-weight:600">· ${moneyText(entryPay)}</span><span class="c-purple mono-num" style="font-weight:700">· 转+${C.formatHours(entryAlloc.compOffEarnedMinutes)}h</span>`;
+      } else {
+        editorPayStatusHtml = `<span class="c-orange mono-num" style="font-weight:600">· ${moneyText(entryPay)}</span>`;
+      }
+    }
+
+    let compOffToggleBarHtml = "";
+    if (eff.mode !== "compOff" && entry.overtimeMinutes > 0) {
+      const isHighlighted = entry.convertOvertimeToCompOff || Boolean(entryAlloc && entryAlloc.overflowCompOffMinutes > 0);
+      let descText = "不计加班费？可将当天加班直接转为调休";
+      if (entry.convertOvertimeToCompOff) {
+        descText = "已手动转调休（¥0，不占月度计薪上限）";
+      } else if (entryAlloc && entryAlloc.overflowCompOffMinutes > 0) {
+        descText =
+          entryAlloc.paidMinutes > 0
+            ? `超上限：计薪 ${C.formatHours(entryAlloc.paidMinutes)}h · 自动转调 ${C.formatHours(entryAlloc.overflowCompOffMinutes)}h`
+            : `已达月计薪上限，当日 ${C.formatHours(entryAlloc.overflowCompOffMinutes)}h 自动转调`;
+      }
+      compOffToggleBarHtml = `
+        <div class="compoff-toggle-bar ${isHighlighted ? "active" : ""}">
+          <span class="compoff-toggle-desc">${escapeHtml(descText)}</span>
+          <button id="btn-toggle-compoff" class="compoff-toggle-btn ${entry.convertOvertimeToCompOff ? "on" : ""}" type="button">
+            ${entry.convertOvertimeToCompOff ? "已转调休 ✓" : "转为调休"}
+          </button>
+        </div>`;
+    }
+
+    // Progress Bar (Dual-segment when paid cap enabled) + Comp-Off Ledger Strip
+    let summaryProgressHtml = "";
+    if (eff.mode !== "compOff" && sum.paidCapMinutes > 0) {
+      const denom = Math.max(sum.paidCapMinutes, sum.paidOvertimeMinutes + sum.cycleCompOffEarnedMinutes, 1);
+      const paidPct = Math.min(100, Math.max(0, (sum.paidOvertimeMinutes / denom) * 100));
+      const compPct = Math.min(100 - paidPct, Math.max(0, (sum.cycleCompOffEarnedMinutes / denom) * 100));
+      const capHitCls = sum.paidOvertimeMinutes >= sum.paidCapMinutes ? "c-orange" : "c-blue";
+      summaryProgressHtml = `
+        <div class="summary-bottom">
+          <div class="summary-meta-row">
+            <div class="summary-meta-left">
+              <span>平时 ${C.formatHours(sum.weekdayMinutes)}h · 周末 ${C.formatHours(sum.weekendMinutes)}h · 节日 ${C.formatHours(sum.holidayMinutes)}h</span>
+            </div>
+            <span class="mono-num" style="font-weight:700;white-space:nowrap">
+              <span class="${capHitCls}">计薪 ${C.formatHours(sum.paidOvertimeMinutes)}/${C.formatHours(sum.paidCapMinutes)}h</span>${sum.cycleCompOffEarnedMinutes > 0 ? `<span class="c-purple"> · 转+${C.formatHours(sum.cycleCompOffEarnedMinutes)}h</span>` : ""}
+            </span>
+          </div>
+          <div class="health-track dual">
+            ${paidPct > 0 ? `<div class="health-fill-paid" style="width:${paidPct.toFixed(2)}%"></div>` : ""}
+            ${compPct > 0 ? `<div class="health-fill-comp" style="width:${compPct.toFixed(2)}%"></div>` : ""}
+          </div>
+        </div>`;
+    } else {
+      summaryProgressHtml = `
+        <div class="summary-bottom">
+          <div class="summary-meta-row">
+            <div class="summary-meta-left">
+              <span>平时 ${C.formatHours(sum.weekdayMinutes)}h · 周末 ${C.formatHours(sum.weekendMinutes)}h · 节日 ${C.formatHours(sum.holidayMinutes)}h</span>
+              ${sum.cycleCompOffUsedMinutes > 0 && eff.mode !== "compOff" ? `<span class="comp-inline-badge">· 调休-${C.formatHours(sum.cycleCompOffUsedMinutes)}h</span>` : ""}
+            </div>
+            <span class="${healthTextClass(sum.healthLevel)} mono-num" style="font-weight:700;white-space:nowrap">${pct}% / ${Math.round(eff.monthlyHealthLimitHours)}h</span>
+          </div>
+          <div class="health-track">
+            <div class="health-fill ${healthColorClass(sum.healthLevel)}" style="width:${barWidth}%"></div>
+          </div>
+        </div>`;
+    }
+
+    let compOffLedgerStripHtml = "";
+    if (
+      eff.mode !== "compOff" &&
+      (sum.paidCapMinutes > 0 ||
+        sum.cycleCompOffEarnedMinutes > 0 ||
+        sum.cycleCompOffUsedMinutes > 0 ||
+        sum.allTimeRemainingCompOffMinutes !== 0)
+    ) {
+      const remainMin = sum.allTimeRemainingCompOffMinutes;
+      const remainDays = (remainMin / (eff.hoursPerWorkday * 60)).toFixed(2);
+      compOffLedgerStripHtml = `
+        <div class="compoff-ledger-strip">
+          <span class="mono-num">转调 +${C.formatHours(sum.cycleCompOffEarnedMinutes)}h · 已休 -${C.formatHours(sum.cycleCompOffUsedMinutes)}h</span>
+          <span class="mono-num ${remainMin >= 0 ? "c-purple" : "c-red"}" style="font-weight:700">可调休 ${C.formatHours(remainMin)}h (${remainDays}天)</span>
+        </div>`;
+    }
     const extrasTags = [];
     if (entry.compOffUsedMinutes > 0) extrasTags.push(`调休${C.formatHours(entry.compOffUsedMinutes)}h`);
     if (entry.allowance > 0) extrasTags.push(`补${moneyText(entry.allowance)}`);
@@ -873,18 +996,8 @@
       <section class="card">
         ${lockHtml}
         <div class="summary-top">${summaryTopHtml}</div>
-        <div class="summary-bottom">
-          <div class="summary-meta-row">
-            <div class="summary-meta-left">
-              <span>平时 ${C.formatHours(sum.weekdayMinutes)}h · 周末 ${C.formatHours(sum.weekendMinutes)}h · 节日 ${C.formatHours(sum.holidayMinutes)}h</span>
-              ${sum.cycleCompOffUsedMinutes > 0 && eff.mode !== "compOff" ? `<span class="comp-inline-badge">· 调休-${C.formatHours(sum.cycleCompOffUsedMinutes)}h</span>` : ""}
-            </div>
-            <span class="${healthTextClass(sum.healthLevel)} mono-num" style="font-weight:700;white-space:nowrap">${pct}% / ${Math.round(eff.monthlyHealthLimitHours)}h</span>
-          </div>
-          <div class="health-track">
-            <div class="health-fill ${healthColorClass(sum.healthLevel)}" style="width:${barWidth}%"></div>
-          </div>
-        </div>
+        ${summaryProgressHtml}
+        ${compOffLedgerStripHtml}
       </section>
 
       ${timerHtml}
@@ -914,7 +1027,7 @@
           <div class="editor-status-left">
             <span style="color:var(--text-secondary);font-weight:600">${eff.mode === "hourly" ? "当日工时：" : "加班时长："}</span>
             <span class="editor-status-hours mono-num">${C.formatHours(entry.overtimeMinutes)} 小时</span>
-            ${eff.mode !== "compOff" && entry.overtimeMinutes > 0 ? `<span class="c-orange mono-num" style="font-weight:600">· ${moneyText(entryPay)}</span>` : ""}
+            ${editorPayStatusHtml}
             ${entry.compOffUsedMinutes > 0 ? `<span class="c-purple mono-num" style="font-weight:700">· 调休-${C.formatHours(entry.compOffUsedMinutes)}h</span>` : ""}
           </div>
           <div class="segmented editor-mode-seg">
@@ -924,6 +1037,7 @@
         </div>
 
         ${inputAreaHtml}
+        ${compOffToggleBarHtml}
 
         <details id="extras-details" class="extras-disclosure" ${ui.extrasOpen ? "open" : ""}>
           <summary>${escapeHtml(extrasTitle)}</summary>
@@ -1008,6 +1122,7 @@
       btn.addEventListener("click", () => adjustMinutes(Number(btn.dataset.adjust)));
     });
     document.getElementById("btn-zero-hours")?.addEventListener("click", () => setQuickHours(0));
+    document.getElementById("btn-toggle-compoff")?.addEventListener("click", toggleSelectedConvertToCompOff);
 
     document.getElementById("btn-apply-range")?.addEventListener("click", () => {
       const s = document.getElementById("inp-start").value;
@@ -1096,13 +1211,28 @@
             const dt = C.parseDateKey(e.dateKey) || new Date();
             const wd = C.weekdayChineseLabel(dt);
             const sp = C.holidayInfo(e.dateKey);
-            const pay = C.payForEntry(e, eff);
+            const alloc = sum.entryAllocations ? sum.entryAllocations[e.dateKey] : null;
+            const pay = alloc ? alloc.pay : C.payForEntry(e, eff);
+            const isFullComp = eff.mode !== "compOff" && e.overtimeMinutes > 0 && (alloc ? alloc.isFullyConvertedToCompOff : Boolean(e.convertOvertimeToCompOff));
             const badgeText = C.SHIFT_TAG_MAP[e.shiftTag]?.badgeText;
             const detailParts = [];
             if (e.startTime && e.endTime) detailParts.push(`${e.startTime}-${e.endTime}${e.crossesMidnight ? "(+1天)" : ""}`);
             if (e.allowance > 0) detailParts.push(`补贴+${moneyText(e.allowance)}`);
             if (e.deduction > 0) detailParts.push(`扣款-${moneyText(e.deduction)}`);
             if (e.note) detailParts.push(e.note);
+
+            let payLineHtml = "";
+            if (eff.mode !== "compOff" && e.overtimeMinutes > 0) {
+              const parts = [];
+              if (pay > 0) parts.push(`<span class="c-orange">${moneyText(pay)}</span>`);
+              if (alloc && alloc.manualCompOffMinutes > 0) {
+                parts.push(`<span class="c-purple">手动转调+${C.formatHours(alloc.manualCompOffMinutes)}h</span>`);
+              } else if (alloc && alloc.overflowCompOffMinutes > 0) {
+                parts.push(`<span class="c-purple">超额转调+${C.formatHours(alloc.overflowCompOffMinutes)}h</span>`);
+              }
+              if (parts.length) payLineHtml = `<div class="ledger-pay mono-num">${parts.join(" · ")}</div>`;
+            }
+
             return `<button class="ledger-row" data-ledger-date="${e.dateKey}" type="button">
               <div>
                 <div class="ledger-date-row mono-num">
@@ -1114,15 +1244,32 @@
               </div>
               <div class="ledger-right">
                 <div>
-                  ${e.overtimeMinutes > 0 ? `<span class="ledger-hours mono-num">+${C.formatHours(e.overtimeMinutes)}h · ${C.RATE_TYPES[e.rateType].shortLabel}${C.multiplierFor(eff, e.rateType).toFixed(1)}x</span>` : ""}
-                  ${e.compOffUsedMinutes > 0 ? `<span class="ledger-comp mono-num"> 调休-${C.formatHours(e.compOffUsedMinutes)}h</span>` : ""}
+                  ${e.overtimeMinutes > 0 ? `<span class="ledger-hours mono-num ${isFullComp ? "c-purple" : ""}">+${C.formatHours(e.overtimeMinutes)}h · ${C.RATE_TYPES[e.rateType].shortLabel}${C.multiplierFor(eff, e.rateType).toFixed(1)}x</span>` : ""}
+                  ${e.compOffUsedMinutes > 0 ? `<span class="ledger-comp mono-num"> 已休-${C.formatHours(e.compOffUsedMinutes)}h</span>` : ""}
                 </div>
-                ${eff.mode !== "compOff" && pay > 0 ? `<div class="ledger-pay mono-num">${moneyText(pay)}</div>` : ""}
+                ${payLineHtml}
               </div>
             </button>`;
           })
           .join("")
       : `<div style="text-align:center;color:var(--text-secondary);font-size:13px;padding:24px 0">本周期暂无记录</div>`;
+
+    let statsCompStripHtml = "";
+    if (
+      snapshot.settings.mode !== "compOff" &&
+      (snapshot.settings.monthlyPaidOvertimeCapHours > 0 ||
+        sum.allTimeRemainingCompOffMinutes !== 0 ||
+        sum.cycleCompOffEarnedMinutes > 0 ||
+        sum.cycleCompOffUsedMinutes > 0)
+    ) {
+      const remainMin = sum.allTimeRemainingCompOffMinutes;
+      const remainDays = (remainMin / (snapshot.settings.hoursPerWorkday * 60)).toFixed(2);
+      statsCompStripHtml = `
+        <div class="compoff-ledger-strip" style="margin-top:9px">
+          <span class="mono-num ${remainMin >= 0 ? "c-purple" : "c-red"}" style="font-weight:700">累计可调休 ${C.formatHours(remainMin)}h (${remainDays}天)</span>
+          <span class="mono-num">本期转+${C.formatHours(sum.cycleCompOffEarnedMinutes)}h / 休-${C.formatHours(sum.cycleCompOffUsedMinutes)}h</span>
+        </div>`;
+    }
 
     container.innerHTML = `
       <section class="card">
@@ -1139,6 +1286,7 @@
           ${secondBox}
         </div>
         <div class="stat-sub">分类合计：平时 ${C.formatHours(ys.weekdayMinutes)}h · 周末 ${C.formatHours(ys.weekendMinutes)}h · 节假日 ${C.formatHours(ys.holidayMinutes)}h</div>
+        ${statsCompStripHtml}
       </section>
 
       <section class="card">
@@ -1615,6 +1763,7 @@
     d.holidayMultiplier = readNum("set-mult-hl", d.holidayMultiplier);
     d.fixedMonthlyAllowance = readNum("set-fix-allow", d.fixedMonthlyAllowance);
     d.fixedMonthlyDeduction = readNum("set-fix-deduct", d.fixedMonthlyDeduction);
+    d.monthlyPaidOvertimeCapHours = readNum("set-paid-cap", d.monthlyPaidOvertimeCapHours);
     d.cycleStartDay = readNum("set-cycle-start", d.cycleStartDay);
     d.hoursPerWorkday = readNum("set-workday-h", d.hoursPerWorkday);
     d.monthlyHealthLimitHours = readNum("set-health-h", d.monthlyHealthLimitHours);
@@ -1697,7 +1846,30 @@
             <span>月固定扣款（元）</span>
             <input id="set-fix-deduct" class="settings-inline-input mono-num" type="number" inputmode="decimal" value="${s.fixedMonthlyDeduction}" />
           </div>
-        </div>`
+        </div>
+
+        <div class="settings-group-title">月度计薪加班上限（超出自动转调休）</div>
+        <div class="settings-card">
+          <div class="settings-row stacked">
+            <div class="segmented">
+              ${[
+                { val: 0, label: "无上限" },
+                { val: 36, label: "36h" },
+                { val: 60, label: "60h" }
+              ]
+                .map((opt) => {
+                  const active = Math.abs((s.monthlyPaidOvertimeCapHours || 0) - opt.val) < 0.01;
+                  return `<button class="seg-btn ${active ? "active" : ""}" data-cap-preset="${opt.val}" type="button">${opt.label}</button>`;
+                })
+                .join("")}
+            </div>
+          </div>
+          <div class="settings-row">
+            <span>自定义上限（小时，0=不限）</span>
+            <input id="set-paid-cap" class="settings-inline-input mono-num" type="number" step="1" min="0" max="300" inputmode="decimal" value="${s.monthlyPaidOvertimeCapHours || 0}" />
+          </div>
+        </div>
+        <div class="settings-group-footer">法定节假日(3x)必算加班费并计入上限；平时/周末超出部分不算加班费，自动转入可调休余额。</div>`
         : "";
 
     const syncStatusText = ui.lastSyncError
@@ -1849,6 +2021,14 @@
     container.querySelectorAll("[data-setmode]").forEach((btn) => {
       btn.addEventListener("click", () => {
         syncDraftFromDOM(btn.dataset.setmode);
+        render();
+      });
+    });
+
+    container.querySelectorAll("[data-cap-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const d = syncDraftFromDOM();
+        d.monthlyPaidOvertimeCapHours = Number(btn.dataset.capPreset) || 0;
         render();
       });
     });

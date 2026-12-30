@@ -126,6 +126,34 @@ struct iOSSettingsView: View {
                         doubleFieldRow("月固定津贴（元）", value: $draft.fixedMonthlyAllowance)
                         doubleFieldRow("月固定扣款（元）", value: $draft.fixedMonthlyDeduction)
                     }
+
+                    Section {
+                        HStack(spacing: 8) {
+                            ForEach([(0.0, "无上限"), (36.0, "36h"), (60.0, "60h")], id: \.0) { val, label in
+                                let active = abs(draft.monthlyPaidOvertimeCapHours - val) < 0.01
+                                Button {
+                                    draft.monthlyPaidOvertimeCapHours = val
+                                } label: {
+                                    Text(label)
+                                        .font(.system(size: 13, weight: active ? .bold : .medium))
+                                        .foregroundStyle(active ? .white : .primary)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .fill(active ? Color.blue : Color(.tertiarySystemFill))
+                                        )
+                                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        doubleFieldRow("自定义上限（小时，0=不限）", value: $draft.monthlyPaidOvertimeCapHours)
+                    } header: {
+                        Text("月度计薪加班上限（超出自动转调休）")
+                    } footer: {
+                        Text("法定节假日(3x)必算加班费并计入上限；平时/周末超出部分不算加班费，自动转入可调休余额。")
+                    }
                 }
 
                 // 3. 考勤周期

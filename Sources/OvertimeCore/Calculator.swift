@@ -278,19 +278,124 @@ public enum OvertimeCalculator {
         return TimeRangeResult(rawMinutes: raw, durationMinutes: raw - clampedBreak, crossesMidnight: crossesMidnight)
     }
 
-    /// 计算单日工时收入（标准模式算加班费；小时工模式算工时收入；调休模式返回 0）
-    public static func payForEntry(_ entry: DailyEntry, settings: AppSettings) -> Double {
-        guard entry.overtimeMinutes > 0 else { return 0 }
-        let hours = Double(entry.overtimeMinutes) / 60.0
+    /// 计算指定分钟数的工时收入（标准模式算加班费；小时工模式算工时收入；调休模式返回 0）
+    public static func payForMinutes(
+        _ minutes: Int,
+        rateType: OvertimeRateType,
+        settings: AppSettings
+    ) -> Double {
+        guard minutes > 0 else { return 0 }
+        let hours = Double(minutes) / 60.0
         switch settings.mode {
         case .compOff:
             return 0
         case .standard:
-            return round2(hours * settings.effectiveHourlyRate * settings.multiplier(for: entry.rateType))
+            return round2(hours * settings.effectiveHourlyRate * settings.multiplier(for: rateType))
         case .hourly:
-            let mult = settings.hourlyModeUsesMultipliers ? settings.multiplier(for: entry.rateType) : 1.0
+            let mult = settings.hourlyModeUsesMultipliers ? settings.multiplier(for: rateType) : 1.0
             return round2(hours * settings.effectiveHourlyRate * mult)
         }
+    }
+
+    /// 计算单日工时收入（若单日手动勾选了「转调休」或处于纯记调休模式则返回 0）
+    public static func payForEntry(_ entry: DailyEntry, settings: AppSettings) -> Double {
+        guard entry.overtimeMinutes > 0, !entry.convertOvertimeToCompOff else { return 0 }
+        return payForMinutes(entry.overtimeMinutes, rateType: entry.rateType, settings: settings)
+    }
+
+    /// 按周期口径切分每一天的「计薪工时」与「转调休工时」：
+    /// 1. 纯记调休模式：全部加班均转调休，不计加班费；
+    /// 2. 单日手动勾选「转调休」：不计加班费、不占月度计薪上限，全额转调休；
+    /// 3. 设了月度计薪上限（如 36h / 60h）时：法定节假日(3x)必算钱且计入当月上限，
+    ///    其余平时/周末按日期升序累计至上限，超出部分不算钱并自动转入可调休余额。
+    public static func allocateCycleEntries(
+        _ cycleEntries: [DailyEntry],
+        settings: AppSettings
+    ) -> [String: EntryPayAllocation] {
+        let sorted = cycleEntries
+            .filter { $0.overtimeMinutes > 0 }
+            .sorted { $0.dateKey < $1.dateKey }
+        var map: [String: EntryPayAllocation] = [:]
+
+        if settings.mode == .compOff {
+            for e in sorted {
+                map[e.dateKey] = EntryPayAllocation(
+                    dateKey: e.dateKey,
+                    totalOvertimeMinutes: e.overtimeMinutes,
+                    paidMinutes: 0,
+                    manualCompOffMinutes: 0,
+                    overflowCompOffMinutes: e.overtimeMinutes,
+                    pay: 0
+                )
+            }
+            return map
+        }
+
+        var payable: [DailyEntry] = []
+        for e in sorted {
+            if e.convertOvertimeToCompOff {
+                map[e.dateKey] = EntryPayAllocation(
+                    dateKey: e.dateKey,
+                    totalOvertimeMinutes: e.overtimeMinutes,
+                    paidMinutes: 0,
+                    manualCompOffMinutes: e.overtimeMinutes,
+                    overflowCompOffMinutes: 0,
+                    pay: 0
+                )
+            } else {
+                payable.append(e)
+            }
+        }
+
+        let capMinutes = settings.monthlyPaidOvertimeCapHours > 0
+            ? Int((settings.monthlyPaidOvertimeCapHours * 60.0).rounded())
+            : 0
+
+        if capMinutes <= 0 {
+            for e in payable {
+                map[e.dateKey] = EntryPayAllocation(
+                    dateKey: e.dateKey,
+                    totalOvertimeMinutes: e.overtimeMinutes,
+                    paidMinutes: e.overtimeMinutes,
+                    manualCompOffMinutes: 0,
+                    overflowCompOffMinutes: 0,
+                    pay: payForMinutes(e.overtimeMinutes, rateType: e.rateType, settings: settings)
+                )
+            }
+            return map
+        }
+
+        // 法定节假日(3x)必算钱，并计入当月计薪上限额度
+        var holidayPaidMinutes = 0
+        for e in payable where e.rateType == .holiday {
+            holidayPaidMinutes += e.overtimeMinutes
+            map[e.dateKey] = EntryPayAllocation(
+                dateKey: e.dateKey,
+                totalOvertimeMinutes: e.overtimeMinutes,
+                paidMinutes: e.overtimeMinutes,
+                manualCompOffMinutes: 0,
+                overflowCompOffMinutes: 0,
+                pay: payForMinutes(e.overtimeMinutes, rateType: e.rateType, settings: settings)
+            )
+        }
+
+        // 平时/周末按日期先后累计至剩余计薪额度，超出部分自动转调休
+        var remainingCap = max(0, capMinutes - holidayPaidMinutes)
+        for e in payable where e.rateType != .holiday {
+            let paidMin = min(e.overtimeMinutes, remainingCap)
+            let overflowMin = e.overtimeMinutes - paidMin
+            remainingCap -= paidMin
+            map[e.dateKey] = EntryPayAllocation(
+                dateKey: e.dateKey,
+                totalOvertimeMinutes: e.overtimeMinutes,
+                paidMinutes: paidMin,
+                manualCompOffMinutes: 0,
+                overflowCompOffMinutes: overflowMin,
+                pay: payForMinutes(paidMin, rateType: e.rateType, settings: settings)
+            )
+        }
+
+        return map
     }
 
     /// 获取指定考勤周期实际生效的费率配置（若该历史周期已锁定费率快照，则使用当期快照，防止涨薪篡改旧账单）
@@ -314,7 +419,13 @@ public enum OvertimeCalculator {
         let resolved = effectiveSettings(for: cycle, globalSettings: globalSettings, cycleSnapshots: cycleSnapshots)
         let settings = resolved.settings
 
+        let cycleEntries = entries.values.filter { $0.dateKey >= cycle.startKey && $0.dateKey <= cycle.endKey }
+        let allocations = allocateCycleEntries(cycleEntries, settings: settings)
+
         var totalMin = 0
+        var paidMin = 0
+        var manualCompEarned = 0
+        var overflowCompEarned = 0
         var weekdayMin = 0
         var weekendMin = 0
         var holidayMin = 0
@@ -324,28 +435,22 @@ public enum OvertimeCalculator {
         var overtimePayRaw = 0.0
         var dailyAllowance = 0.0
         var dailyDeduction = 0.0
-        var cycleCompEarned = 0
         var cycleCompUsed = 0
 
-        var allTimeEarned = 0
-        var allTimeUsed = 0
-
-        for entry in entries.values {
-            allTimeEarned += entry.overtimeMinutes
-            allTimeUsed += entry.compOffUsedMinutes
-
-            guard entry.dateKey >= cycle.startKey && entry.dateKey <= cycle.endKey else {
-                continue
-            }
-
+        for entry in cycleEntries {
             if entry.overtimeMinutes > 0 {
                 recordedDays += 1
                 totalMin += entry.overtimeMinutes
-                let hours = Double(entry.overtimeMinutes) / 60.0
+                let alloc = allocations[entry.dateKey]
+                let entryPaidMin = alloc?.paidMinutes ?? 0
+                paidMin += entryPaidMin
+                manualCompEarned += alloc?.manualCompOffMinutes ?? 0
+                overflowCompEarned += alloc?.overflowCompOffMinutes ?? 0
+                overtimePayRaw += alloc?.pay ?? 0
+
+                let paidHours = Double(entryPaidMin) / 60.0
                 let mult = settings.multiplier(for: entry.rateType)
-                weightedHoursRaw += hours * mult
-                overtimePayRaw += payForEntry(entry, settings: settings)
-                cycleCompEarned += entry.overtimeMinutes
+                weightedHoursRaw += paidHours * mult
 
                 switch entry.rateType {
                 case .weekday: weekdayMin += entry.overtimeMinutes
@@ -361,6 +466,33 @@ public enum OvertimeCalculator {
             cycleCompUsed += entry.compOffUsedMinutes
             dailyAllowance += entry.allowance
             dailyDeduction += entry.deduction
+        }
+
+        let cycleCompEarned = manualCompEarned + overflowCompEarned
+
+        // 跨周期精确累计「全部可调休池收入 - 全部已休调休」（严格遵守各历史周期自身的模式与计薪上限快照）
+        var groupedByCycle: [String: (cycle: PayCycleRange, items: [DailyEntry])] = [:]
+        var allTimeUsed = 0
+        for entry in entries.values {
+            allTimeUsed += entry.compOffUsedMinutes
+            guard entry.overtimeMinutes > 0, let dt = DateKeyHelper.date(fromKey: entry.dateKey) else { continue }
+            let anchor = DateKeyHelper.anchorYearMonth(for: dt, cycleStartDay: globalSettings.cycleStartDay)
+            let cRange = DateKeyHelper.cycleRange(anchorYear: anchor.year, anchorMonth: anchor.month, cycleStartDay: globalSettings.cycleStartDay)
+            if var bucket = groupedByCycle[cRange.cycleKey] {
+                bucket.items.append(entry)
+                groupedByCycle[cRange.cycleKey] = bucket
+            } else {
+                groupedByCycle[cRange.cycleKey] = (cRange, [entry])
+            }
+        }
+
+        var allTimeEarned = 0
+        for (_, bucket) in groupedByCycle {
+            let eff = effectiveSettings(for: bucket.cycle, globalSettings: globalSettings, cycleSnapshots: cycleSnapshots).settings
+            let allocs = allocateCycleEntries(bucket.items, settings: eff)
+            for a in allocs.values {
+                allTimeEarned += a.compOffEarnedMinutes
+            }
         }
 
         let overtimePay = round2(overtimePayRaw)
@@ -383,7 +515,10 @@ public enum OvertimeCalculator {
             estimatedTotalPay = 0
         }
 
-        let limitMinutes = settings.monthlyHealthLimitHours * 60.0
+        let limitBaseHours = (settings.mode != .compOff && settings.monthlyPaidOvertimeCapHours > 0)
+            ? settings.monthlyPaidOvertimeCapHours
+            : settings.monthlyHealthLimitHours
+        let limitMinutes = limitBaseHours * 60.0
         let ratio = limitMinutes > 0 ? Double(totalMin) / limitMinutes : 0
         let healthLevel: HealthLevel
         if ratio > 1.0 {
@@ -397,6 +532,10 @@ public enum OvertimeCalculator {
         return CycleSummary(
             cycle: cycle,
             totalOvertimeMinutes: totalMin,
+            paidOvertimeMinutes: paidMin,
+            manualCompOffEarnedMinutes: manualCompEarned,
+            overflowCompOffEarnedMinutes: overflowCompEarned,
+            paidCapHours: settings.mode == .compOff ? 0 : settings.monthlyPaidOvertimeCapHours,
             weekdayMinutes: weekdayMin,
             weekendMinutes: weekendMin,
             holidayMinutes: holidayMin,
@@ -413,7 +552,8 @@ public enum OvertimeCalculator {
             healthUsageRatio: ratio,
             healthLevel: healthLevel,
             isRateLocked: resolved.isLocked,
-            effectiveBaseSalary: settings.baseSalary
+            effectiveBaseSalary: settings.baseSalary,
+            entryAllocations: allocations
         )
     }
 
@@ -511,7 +651,7 @@ public enum OvertimeCalculator {
         let summary = summarize(entries: entries, cycle: cycle, settings: globalSettings, cycleSnapshots: cycleSnapshots)
 
         let headers = [
-            "日期", "星期", "节假日/补班", "班次/状态", "工时(小时)", "加班类型", "倍率",
+            "日期", "星期", "节假日/补班", "班次/状态", "工时(小时)", "计薪工时(小时)", "转调休(小时)", "加班类型", "倍率",
             "当日收入/加班费(元)", "使用调休(小时)", "补贴(元)", "扣款(元)", "起止时间", "备注"
         ]
 
@@ -522,10 +662,15 @@ public enum OvertimeCalculator {
             let dateObj = DateKeyHelper.date(fromKey: entry.dateKey)
             let weekdayLabel = dateObj.map { DateKeyHelper.weekdayChineseLabel(for: $0) } ?? ""
             let holidayTag = HolidayCalendar.info(forDateKey: entry.dateKey)?.name ?? ""
+            let alloc = summary.entryAllocations[entry.dateKey]
+            let paidMin = alloc?.paidMinutes ?? 0
+            let compEarnedMin = alloc?.compOffEarnedMinutes ?? 0
             let hoursStr = String(format: "%.2f", Double(entry.overtimeMinutes) / 60.0)
+            let paidHoursStr = String(format: "%.2f", Double(paidMin) / 60.0)
+            let compEarnedStr = String(format: "%.2f", Double(compEarnedMin) / 60.0)
             let compUsedStr = String(format: "%.2f", Double(entry.compOffUsedMinutes) / 60.0)
             let mult = settings.multiplier(for: entry.rateType)
-            let pay = payForEntry(entry, settings: settings)
+            let pay = alloc?.pay ?? 0
             let timeSpan: String
             if let s = entry.startTime, let e = entry.endTime {
                 timeSpan = "\(s)-\(e)\(entry.crossesMidnight ? "(+1天)" : "")"
@@ -538,6 +683,8 @@ public enum OvertimeCalculator {
                 holidayTag,
                 entry.shiftTag.label,
                 hoursStr,
+                paidHoursStr,
+                compEarnedStr,
                 entry.rateType.label,
                 String(format: "%.1fx", mult),
                 String(format: "%.2f", pay),
@@ -550,16 +697,26 @@ public enum OvertimeCalculator {
             lines.append(row.map(sanitizeCsvCell).joined(separator: ","))
         }
 
-        // 底部汇总对账行（清晰标明考勤起止日期、总工时、分类时长与费率口径）
+        // 底部汇总对账行（清晰标明考勤起止日期、总工时、计薪与转调休拆分及费率口径）
         lines.append(Array(repeating: "\"\"", count: headers.count).joined(separator: ","))
-        let rateBasis = resolved.isLocked ? "当期锁定快照(底薪¥\(formatMoney(settings.baseSalary)))" : "当前设置估算(底薪¥\(formatMoney(settings.baseSalary)))"
+        let capSuffix = settings.mode != .compOff && settings.monthlyPaidOvertimeCapHours > 0
+            ? "，计薪上限\(formatHours(Int((settings.monthlyPaidOvertimeCapHours * 60).rounded())))h"
+            : ""
+        let rateBasis = resolved.isLocked
+            ? "当期锁定快照(底薪¥\(formatMoney(settings.baseSalary))\(capSuffix))"
+            : "当前设置估算(底薪¥\(formatMoney(settings.baseSalary))\(capSuffix))"
         let totalHoursStr = String(format: "%.2f", Double(summary.totalOvertimeMinutes) / 60.0)
+        let paidHoursTotalStr = String(format: "%.2f", Double(summary.paidOvertimeMinutes) / 60.0)
+        let compEarnedTotalStr = String(format: "%.2f", Double(summary.cycleCompOffEarnedMinutes) / 60.0)
         let splitDesc = "平时\(formatHours(summary.weekdayMinutes))h / 周末\(formatHours(summary.weekendMinutes))h / 节日\(formatHours(summary.holidayMinutes))h"
         let compUsedTotalStr = String(format: "%.2f", Double(summary.cycleCompOffUsedMinutes) / 60.0)
         let summaryNote: String
         switch settings.mode {
         case .standard:
-            summaryNote = "预计到手 ¥\(String(format: "%.2f", summary.estimatedTotalPay))（\(rateBasis)）"
+            let remainStr = summary.cycleCompOffEarnedMinutes > 0 || summary.cycleCompOffUsedMinutes > 0
+                ? "，累计可调休 \(formatHours(summary.allTimeRemainingCompOffMinutes))h"
+                : ""
+            summaryNote = "预计到手 ¥\(String(format: "%.2f", summary.estimatedTotalPay))（\(rateBasis)\(remainStr)）"
         case .hourly:
             summaryNote = "周期总收入 ¥\(String(format: "%.2f", summary.estimatedTotalPay))（小时工）"
         case .compOff:
@@ -573,6 +730,8 @@ public enum OvertimeCalculator {
             "共\(summary.recordedDaysCount)天",
             settings.mode.shortTitle,
             totalHoursStr,
+            paidHoursTotalStr,
+            compEarnedTotalStr,
             splitDesc,
             "",
             String(format: "%.2f", summary.overtimePay),

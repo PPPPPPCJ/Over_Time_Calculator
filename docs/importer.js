@@ -433,12 +433,21 @@
     for (let r = 0; r < Math.min(rows.length, 5); r++) {
       const cells = rows[r].map((c) => String(c || "").trim());
       const dateCol = cells.findIndex((c) => /^(日期|时间|date|day|日|考勤日期)$/i.test(c) || /日期/.test(c));
-      const hoursCol = cells.findIndex((c) => /加班|工时|时长|小时|hours?|ot/i.test(c) && !/调休/.test(c));
-      if (dateCol >= 0 && (hoursCol >= 0 || cells.some((c) => /调休/.test(c)))) {
+      let hoursCol = cells.findIndex(
+        (c) => /^(工时|加班工时|加班时长|时长|小时|hours?|ot)(\(|$|\s)/i.test(c) && !/调休|计薪/.test(c)
+      );
+      if (hoursCol < 0) {
+        hoursCol = cells.findIndex((c) => /加班|工时|时长|小时|hours?|ot/i.test(c) && !/调休|计薪|类型|费|收入/.test(c));
+      }
+      let compOffCol = cells.findIndex((c) => /使用调休|请调休|已休调休/.test(c));
+      if (compOffCol < 0) {
+        compOffCol = cells.findIndex((c) => /调休/.test(c) && !/转调休/.test(c));
+      }
+      if (dateCol >= 0 && (hoursCol >= 0 || compOffCol >= 0)) {
         headerIdx = r;
         colMap.date = dateCol;
         colMap.hours = hoursCol;
-        colMap.compOff = cells.findIndex((c) => /调休/.test(c));
+        colMap.compOff = compOffCol;
         colMap.shift = cells.findIndex((c) => /班次|状态|shift/i.test(c));
         colMap.rate = cells.findIndex((c) => /加班类型|倍率类型|类型/i.test(c) && !/班次/.test(c));
         colMap.timeSpan = cells.findIndex((c) => /起止|时段/.test(c));

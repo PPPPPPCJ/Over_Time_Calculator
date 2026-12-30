@@ -487,6 +487,127 @@ do {
     expect(store.entry(for: "2026-12-10")?.compOffUsedMinutes == 180, "批量覆写改回正常时保留用户手填的 3h 调休")
 }
 
+// ============================================================
+// MARK: - Suite 8: 月度计薪上限（36h/60h）、法定节假日优先计薪与转调休核算
+// ============================================================
+print("▶ Suite 8: 月度计薪上限（36h/60h）、法定节假日必算钱与转调休核算")
+do {
+    var baseCfg = AppSettings.default
+    baseCfg.mode = .standard
+    baseCfg.cycleStartDay = 1
+    baseCfg.baseSalary = 5000
+    baseCfg.useCustomHourlyRate = true
+    baseCfg.customHourlyRate = 50
+    baseCfg.weekdayMultiplier = 1.5
+    baseCfg.weekendMultiplier = 2.0
+    baseCfg.holidayMultiplier = 3.0
+    baseCfg.hoursPerWorkday = 8.0
+    baseCfg.monthlyPaidOvertimeCapHours = 36.0
+    let decCycle = DateKeyHelper.cycleRange(anchorYear: 2026, anchorMonth: 12, cycleStartDay: 1)
+
+    // 1. 36h 上限：累计 42h（前 8 天每天 4h 平时=32h + 第 9 天 6h 平时(跨线拆为4h计薪+2h转调) + 第 10 天 4h 周末(全转调)）
+    var entries1: [String: DailyEntry] = [:]
+    for day in 1...8 {
+        let key = String(format: "2026-12-%02d", day)
+        entries1[key] = DailyEntry(dateKey: key, overtimeMinutes: 240, rateType: .weekday)
+    }
+    entries1["2026-12-09"] = DailyEntry(dateKey: "2026-12-09", overtimeMinutes: 360, rateType: .weekday)
+    entries1["2026-12-12"] = DailyEntry(dateKey: "2026-12-12", overtimeMinutes: 240, rateType: .weekend)
+
+    let sum1 = OvertimeCalculator.summarize(entries: entries1, cycle: decCycle, settings: baseCfg)
+    expect(sum1.totalOvertimeMinutes == 42 * 60, "总加班工时仍完整保留为 42h")
+    expect(sum1.paidOvertimeMinutes == 36 * 60, "计薪工时严格封顶 36h")
+    expect(sum1.overflowCompOffEarnedMinutes == 6 * 60, "超额 6h 自动转入可调休池")
+    expectApprox(sum1.overtimePay, 36.0 * 50.0 * 1.5, "36h 全部按平时 1.5x 算加班费（2700元）")
+    expect(sum1.allTimeRemainingCompOffMinutes == 6 * 60, "累计可调休余额仅计未付钱的 6h（不重复计算已付钱的 36h）")
+
+    let splitAlloc = sum1.entryAllocations["2026-12-09"]
+    expect(splitAlloc?.paidMinutes == 240 && splitAlloc?.overflowCompOffMinutes == 120 && splitAlloc?.isPartiallyConvertedToCompOff == true, "跨上限边界日精准拆分为 4h 计薪 + 2h 自动转调")
+    let fullOverflow = sum1.entryAllocations["2026-12-12"]
+    expect(fullOverflow?.paidMinutes == 0 && fullOverflow?.overflowCompOffMinutes == 240 && fullOverflow?.pay == 0 && fullOverflow?.isFullyConvertedToCompOff == true, "超过上限后的周末 4h 全额转调休且加班费为 0")
+
+    // 2. 法定节假日(3x)必算钱且占当月上限额度：即使排在月底 12-30 加 8h，也必须优先全额 3x 计薪
+    var entries2: [String: DailyEntry] = [:]
+    // 平时 34h：12-01..12-08 每天 4h(32h) + 12-09 2h
+    for day in 1...8 {
+        let key = String(format: "2026-12-%02d", day)
+        entries2[key] = DailyEntry(dateKey: key, overtimeMinutes: 240, rateType: .weekday)
+    }
+    entries2["2026-12-09"] = DailyEntry(dateKey: "2026-12-09", overtimeMinutes: 120, rateType: .weekday)
+    entries2["2026-12-30"] = DailyEntry(dateKey: "2026-12-30", overtimeMinutes: 480, rateType: .holiday)
+
+    let sum2 = OvertimeCalculator.summarize(entries: entries2, cycle: decCycle, settings: baseCfg)
+    let holAlloc = sum2.entryAllocations["2026-12-30"]
+    expect(holAlloc?.paidMinutes == 480 && holAlloc?.overflowCompOffMinutes == 0, "月底法定节假日 8h 必算钱不转调休")
+    expectApprox(holAlloc?.pay ?? 0, 8.0 * 50.0 * 3.0, "法定节假日 8h 按 3x 全额计薪（1200元）")
+    expect(sum2.paidOvertimeMinutes == 36 * 60 && sum2.overflowCompOffEarnedMinutes == 6 * 60, "剩余 28h 额度分配给平时前 28h，其余 6h 自动转调休")
+    expectApprox(sum2.overtimePay, 1200.0 + 28.0 * 50.0 * 1.5, "总加班费 = 节日8h(1200) + 平时28h(2100) = 3300")
+
+    // 3. 60h 上限档位验证
+    var cap60Cfg = baseCfg
+    cap60Cfg.monthlyPaidOvertimeCapHours = 60.0
+    var entries60: [String: DailyEntry] = [:]
+    for day in 1...13 {
+        let key = String(format: "2026-12-%02d", day)
+        entries60[key] = DailyEntry(dateKey: key, overtimeMinutes: 300, rateType: .weekday) // 13 * 5h = 65h
+    }
+    let sum60 = OvertimeCalculator.summarize(entries: entries60, cycle: decCycle, settings: cap60Cfg)
+    expect(sum60.paidOvertimeMinutes == 60 * 60 && sum60.overflowCompOffEarnedMinutes == 5 * 60, "60h 上限下 65h 精准拆分为 60h 计薪 + 5h 超额转调")
+
+    // 4. 单日手动勾选「转调休」：不算加班费，且不占 36h 计薪上限
+    var entriesManual: [String: DailyEntry] = [:]
+    entriesManual["2026-12-01"] = DailyEntry(dateKey: "2026-12-01", overtimeMinutes: 240, rateType: .weekday, convertOvertimeToCompOff: true)
+    for day in 2...10 {
+        let key = String(format: "2026-12-%02d", day)
+        entriesManual[key] = DailyEntry(dateKey: key, overtimeMinutes: 240, rateType: .weekday) // 9 * 4h = 36h
+    }
+    let sumManual = OvertimeCalculator.summarize(entries: entriesManual, cycle: decCycle, settings: baseCfg)
+    expect(sumManual.paidOvertimeMinutes == 36 * 60, "手动转调日不占用 36h 计薪上限，其余 36h 全部计薪")
+    expect(sumManual.manualCompOffEarnedMinutes == 240 && sumManual.overflowCompOffEarnedMinutes == 0, "手动转调 4h 记入 manualCompOffEarnedMinutes 且无超额溢出")
+    expect(sumManual.entryAllocations["2026-12-01"]?.pay == 0, "手动转调日加班费为 0")
+
+    // 5. 跨月可调休余额尊重历史周期的上限快照（11月锁36h上限溢4h，12月切60h上限记40h并休2h -> 净余2h）
+    var multiEntries: [String: DailyEntry] = [:]
+    for day in 1...10 {
+        multiEntries[String(format: "2026-11-%02d", day)] = DailyEntry(dateKey: String(format: "2026-11-%02d", day), overtimeMinutes: 240, rateType: .weekday) // 40h
+        multiEntries[String(format: "2026-12-%02d", day)] = DailyEntry(dateKey: String(format: "2026-12-%02d", day), overtimeMinutes: 240, rateType: .weekday) // 40h
+    }
+    multiEntries["2026-12-15"] = DailyEntry(dateKey: "2026-12-15", shiftTag: .compOffUsed, compOffUsedMinutes: 120)
+    let novLockedSnap = baseCfg.toRateSnapshot() // 36h cap
+    let decMultiSum = OvertimeCalculator.summarize(
+        entries: multiEntries,
+        cycle: decCycle,
+        settings: cap60Cfg,
+        cycleSnapshots: ["2026-11": novLockedSnap]
+    )
+    expect(decMultiSum.allTimeRemainingCompOffMinutes == 120, "跨月可调休净余精确（11月锁36h溢4h - 12月已休2h = 2h）")
+
+    // 6. 旧版 CycleRateSnapshot 无 monthlyPaidOvertimeCapHours 字段兼容解码
+    let legacySnapJSON = """
+    {
+      "mode": "standard",
+      "baseSalary": 6000,
+      "useCustomHourlyRate": false,
+      "customHourlyRate": 30,
+      "weekdayMultiplier": 1.5,
+      "weekendMultiplier": 2.0,
+      "holidayMultiplier": 3.0,
+      "hourlyModeUsesMultipliers": false,
+      "hoursPerWorkday": 8.0,
+      "fixedMonthlyAllowance": 0,
+      "fixedMonthlyDeduction": 0,
+      "lockedAt": "2026-11-01T00:00:00Z"
+    }
+    """
+    let decodedSnap = try OvertimeStore.makeJSONDecoder().decode(CycleRateSnapshot.self, from: Data(legacySnapJSON.utf8))
+    expect(decodedSnap.monthlyPaidOvertimeCapHours == 0.0, "旧版历史费率快照缺失上限字段时兼容解码为 0（不限）")
+
+    // 7. CSV 导出包含计薪工时与转调休拆解列
+    let csvOut = OvertimeCalculator.exportCSV(entries: entries1, cycle: decCycle, settings: baseCfg)
+    expect(csvOut.contains("\"计薪工时(小时)\"") && csvOut.contains("\"转调休(小时)\""), "CSV 表头包含计薪工时与转调休列")
+    expect(csvOut.contains("\"2700.00\"") && csvOut.contains("\"6.00\""), "CSV 汇总准确输出封顶加班费与转调休总小时")
+}
+
 print("\n测试汇总：通过 \(passed) 项，失败 \(failed) 项")
 if failed > 0 {
     exit(1)

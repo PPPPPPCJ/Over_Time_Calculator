@@ -291,7 +291,7 @@ struct DesktopWidgetContentView: View {
                         .foregroundStyle(.green)
                 }
             } else {
-                progressStrip(summary: summary, limit: cfg.monthlyHealthLimitHours)
+                progressStrip(summary: summary, cfg: cfg)
             }
 
             Spacer(minLength: 0)
@@ -341,7 +341,7 @@ struct DesktopWidgetContentView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                progressStrip(summary: summary, limit: cfg.monthlyHealthLimitHours)
+                progressStrip(summary: summary, cfg: cfg)
 
                 Spacer(minLength: 0)
 
@@ -352,10 +352,13 @@ struct DesktopWidgetContentView: View {
                         .foregroundStyle(secondaryKpiColor(cfg: cfg))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
-                    let compExtra = summary.cycleCompOffUsedMinutes > 0
-                        ? " · 调-\(OvertimeCalculator.formatHours(summary.cycleCompOffUsedMinutes))h"
+                    let compEarned = (cfg.mode != .compOff && summary.cycleCompOffEarnedMinutes > 0)
+                        ? " · 转+\(OvertimeCalculator.formatHours(summary.cycleCompOffEarnedMinutes))h"
                         : ""
-                    Text("平时 \(OvertimeCalculator.formatHours(summary.weekdayMinutes))h · 周末 \(OvertimeCalculator.formatHours(summary.weekendMinutes))h · 节 \(OvertimeCalculator.formatHours(summary.holidayMinutes))h\(compExtra)")
+                    let compUsed = summary.cycleCompOffUsedMinutes > 0
+                        ? " · 休-\(OvertimeCalculator.formatHours(summary.cycleCompOffUsedMinutes))h"
+                        : ""
+                    Text("平时 \(OvertimeCalculator.formatHours(summary.weekdayMinutes))h · 周末 \(OvertimeCalculator.formatHours(summary.weekendMinutes))h · 节 \(OvertimeCalculator.formatHours(summary.holidayMinutes))h\(compEarned)\(compUsed)")
                         .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -423,33 +426,78 @@ struct DesktopWidgetContentView: View {
         .padding(14)
     }
 
-    private func progressStrip(summary: CycleSummary, limit: Double) -> some View {
-        let color: Color = switch summary.healthLevel {
-        case .normal: .blue
-        case .warning: .orange
-        case .exceeded: .red
-        }
-        let pct = Int((summary.healthUsageRatio * 100).rounded())
+    @ViewBuilder
+    private func progressStrip(summary: CycleSummary, cfg: AppSettings) -> some View {
+        if cfg.mode != .compOff && summary.paidCapMinutes > 0 {
+            let denom = max(Double(summary.paidCapMinutes), Double(summary.paidOvertimeMinutes + summary.cycleCompOffEarnedMinutes), 1.0)
+            let paidFrac = min(1.0, max(0.0, Double(summary.paidOvertimeMinutes) / denom))
+            let compFrac = min(1.0 - paidFrac, max(0.0, Double(summary.cycleCompOffEarnedMinutes) / denom))
 
-        return VStack(alignment: .leading, spacing: 3) {
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.1))
-                    Capsule()
-                        .fill(color)
-                        .frame(width: geo.size.width * min(1.0, max(0.0, summary.healthUsageRatio)))
+            VStack(alignment: .leading, spacing: 3) {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.primary.opacity(0.1))
+                        HStack(spacing: summary.paidOvertimeMinutes > 0 && summary.cycleCompOffEarnedMinutes > 0 ? 1 : 0) {
+                            if paidFrac > 0 {
+                                Rectangle()
+                                    .fill(Color.blue)
+                                    .frame(width: geo.size.width * paidFrac)
+                            }
+                            if compFrac > 0 {
+                                Rectangle()
+                                    .fill(Color.purple)
+                                    .frame(width: geo.size.width * compFrac)
+                            }
+                        }
+                        .clipShape(Capsule())
+                    }
+                }
+                .frame(height: 5)
+
+                HStack {
+                    Text("计薪上限 \(OvertimeCalculator.formatHours(summary.paidCapMinutes))h")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if summary.cycleCompOffEarnedMinutes > 0 {
+                        Text("转调+\(OvertimeCalculator.formatHours(summary.cycleCompOffEarnedMinutes))h")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.purple)
+                    } else {
+                        Text("\(OvertimeCalculator.formatHours(summary.paidOvertimeMinutes))/\(OvertimeCalculator.formatHours(summary.paidCapMinutes))h")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(summary.paidOvertimeMinutes >= summary.paidCapMinutes ? Color.orange : Color.blue)
+                    }
                 }
             }
-            .frame(height: 5)
+        } else {
+            let color: Color = switch summary.healthLevel {
+            case .normal: .blue
+            case .warning: .orange
+            case .exceeded: .red
+            }
+            let pct = Int((summary.healthUsageRatio * 100).rounded())
 
-            HStack {
-                Text("参考上限 \(Int(limit))h")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("\(pct)%")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(color)
+            VStack(alignment: .leading, spacing: 3) {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.primary.opacity(0.1))
+                        Capsule()
+                            .fill(color)
+                            .frame(width: geo.size.width * min(1.0, max(0.0, summary.healthUsageRatio)))
+                    }
+                }
+                .frame(height: 5)
+
+                HStack {
+                    Text("参考上限 \(Int(cfg.monthlyHealthLimitHours))h")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(pct)%")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(color)
+                }
             }
         }
     }
